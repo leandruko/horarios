@@ -1,0 +1,1653 @@
+"""
+main.py
+API REST con FastAPI para la gestión escolar y generación de horarios.
+Soporta Básica, Media y EPJA con:
+1. Co-Docencia sincrónica PIE y atención en Aula de Recursos (AR).
+2. Desglose Contractual Docente en Tiempo Real (Ley 20.903, Coordinación, Apoderados, Trabajo Pedagógico).
+3. Grupos de Trabajo Colaborativo Multi-Docente (Decreto 170).
+4. Bandas de Electivos Simultáneos para 3° y 4° Medio (Plan Diferenciado).
+5. Jornada Diurna y Vespertina para EPJA.
+"""
+
+from typing import List, Optional
+from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session, joinedload
+
+from database import engine, Base, get_db, ejecutar_migraciones
+import models
+import schemas
+from services.solver import TimetableSolverService
+
+# Crear las tablas en SQLite y asegurar columnas nuevas
+Base.metadata.create_all(bind=engine)
+ejecutar_migraciones()
+
+app = FastAPI(
+    title="Sistema de Generación de Horarios Escolares (MVP)",
+    description="Motor de optimización con Google OR-Tools para Básica, Media y EPJA con Co-Docencia PIE, Electivos y Ley 20.903.",
+    version="2.1.0",
+)
+
+# CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/", tags=["General"])
+def root():
+    return {
+        "sistema": "Sistema de Horarios Escolares con Co-Docencia PIE, Electivos y Ley 20.903",
+        "niveles_soportados": ["Básica", "Media", "EPJA"],
+        "estado": "En línea",
+        "docs": "/docs",
+    }
+
+
+# =============================================================================
+# UTILIDAD: CÁLCULO DE MÉTRICAS CONTRACTUALES DEL PROFESOR (BLOQUES 45M + HORAS/MINUTOS)
+# =============================================================================
+MINUTOS_POR_BLOQUE = 45
+
+
+def formatear_minutos(minutos: int) -> str:
+    signo = "-" if minutos < 0 else ""
+    m_abs = abs(int(minutos))
+    h = m_abs // 60
+    m = m_abs % 60
+    if h == 0:
+        return f"{signo}{m} min"
+    if m == 0:
+        return f"{signo}{h}h 00m"
+    return f"{signo}{h}h {m:02d}m"
+
+
+def calcular_bloques_docente(p: models.Profesor, db: Session):
+    bloques_reg = sum((c.bloques_totales or 0) for c in (p.cargas_regulares or []))
+    bloques_pie = sum(
+        (c.bloques_co_docencia or 0) + (c.bloques_aula_recursos or 0)
+        for c in (p.cargas_pie or [])
+    )
+    items_electivos = (
+        db.query(models.BandaElectivaItem)
+        .options(joinedload(models.BandaElectivaItem.banda))
+        .filter(models.BandaElectivaItem.profesor_id == p.id)
+        .all()
+    )
+    bloques_electivos = sum(
+        (it.banda.bloques_semanales or 0) for it in items_electivos if it.banda
+    )
+    bloques_colab = sum(
+        (g.bloques_semanales or 0) for g in (p.grupos_colaborativos or [])
+    )
+    bloques_pedagogicos = bloques_reg + bloques_pie + bloques_electivos
+    return bloques_pedagogicos, bloques_colab
+
+
+def enriquecer_profesor(p: models.Profesor, db: Session) -> schemas.ProfesorResponse:
+    """
+    Calcula en tiempo real los bloques pedagógicos (de 45 min) y el Desglose de Carga Horaria
+    en Horas y Minutos exactos (Ley 20.903, Coordinación, Reunión PIE/Apoderados,
+    Trabajo Pedagógico, Colaborativo PIE y Recreo).
+    """
+    bloques_pedagogicos, bloques_colab = calcular_bloques_docente(p, db)
+
+    minutos_aula_calc = bloques_pedagogicos * MINUTOS_POR_BLOQUE
+    minutos_colab_calc = bloques_colab * MINUTOS_POR_BLOQUE
+
+    minutos_lectivos_manual = getattr(p, "minutos_lectivos_manual", None)
+    minutos_aula_efectivos = (
+        minutos_lectivos_manual
+        if (minutos_lectivos_manual is not None and minutos_lectivos_manual > 0)
+        else minutos_aula_calc
+    )
+
+    min_ley = (
+        p.minutos_ley_20903
+        if getattr(p, "minutos_ley_20903", None) is not None
+        else (p.horas_ley_20903 or 0) * MINUTOS_POR_BLOQUE
+    )
+    min_coord = (
+        p.minutos_coordinacion
+        if getattr(p, "minutos_coordinacion", None) is not None
+        else (p.horas_coordinacion or 0) * MINUTOS_POR_BLOQUE
+    )
+    min_reunion = (
+        p.minutos_reunion_pie
+        if getattr(p, "minutos_reunion_pie", None) is not None
+        else (p.horas_atencion_apoderados or 0) * MINUTOS_POR_BLOQUE
+    )
+    min_trab_ped = (
+        p.minutos_trabajo_pedagogico
+        if getattr(p, "minutos_trabajo_pedagogico", None) is not None
+        else (p.horas_trabajo_pedagogico or 0) * MINUTOS_POR_BLOQUE
+    )
+    min_colab_guardado = getattr(p, "minutos_colaborativo_pie", 0) or 0
+    min_colab_efectivo = min_colab_guardado if min_colab_guardado > 0 else minutos_colab_calc
+    min_recreo = (
+        p.minutos_recreo
+        if getattr(p, "minutos_recreo", None) is not None
+        else 170
+    )
+
+    minutos_totales = (
+        minutos_aula_efectivos
+        + min_ley
+        + min_coord
+        + min_reunion
+        + min_trab_ped
+        + min_colab_efectivo
+        + min_recreo
+    )
+    minutos_contrato = (p.horas_contrato or 0) * 60
+    minutos_diferencia = minutos_totales - minutos_contrato
+
+    bloques_no_lectivos = (
+        (p.horas_ley_20903 or 0)
+        + (p.horas_coordinacion or 0)
+        + (p.horas_atencion_apoderados or 0)
+        + (p.horas_trabajo_pedagogico or 0)
+        + bloques_colab
+    )
+    total_bloques = bloques_pedagogicos + bloques_no_lectivos
+    bloques_contrato_equiv = int(round(minutos_contrato / MINUTOS_POR_BLOQUE))
+    diferencia_bloques = int(round(minutos_diferencia / MINUTOS_POR_BLOQUE))
+
+    return schemas.ProfesorResponse(
+        id=p.id,
+        nombre=p.nombre,
+        tipo=p.tipo,
+        horas_contrato=p.horas_contrato,
+        horas_ley_20903=p.horas_ley_20903 or 0,
+        horas_coordinacion=p.horas_coordinacion or 0,
+        horas_atencion_apoderados=p.horas_atencion_apoderados or 0,
+        horas_trabajo_pedagogico=p.horas_trabajo_pedagogico or 0,
+        minutos_lectivos_manual=minutos_lectivos_manual,
+        minutos_ley_20903=min_ley,
+        minutos_coordinacion=min_coord,
+        minutos_reunion_pie=min_reunion,
+        minutos_trabajo_pedagogico=min_trab_ped,
+        minutos_colaborativo_pie=min_colab_efectivo,
+        minutos_recreo=min_recreo,
+        jornada_laboral=getattr(p, "jornada_laboral", "COMPLETA") or "COMPLETA",
+        bloques_no_disponibles=getattr(p, "bloques_no_disponibles", None),
+        horas_pedagogicas_asignadas=bloques_pedagogicos,
+        bloques_colaborativos_asignados=bloques_colab,
+        total_horas_asignadas=total_bloques,
+        diferencia_contrato=diferencia_bloques,
+        minutos_aula_asignados=minutos_aula_efectivos,
+        minutos_colaborativo_calculados=minutos_colab_calc,
+        minutos_totales_asignados=minutos_totales,
+        minutos_contrato=minutos_contrato,
+        minutos_diferencia=minutos_diferencia,
+        bloques_contrato_equivalentes=bloques_contrato_equiv,
+        tiempo_aula_formato=formatear_minutos(minutos_aula_efectivos),
+        tiempo_total_formato=formatear_minutos(minutos_totales),
+        tiempo_diferencia_formato=formatear_minutos(minutos_diferencia),
+    )
+
+
+def auto_rellenar_horas_profesor(p: models.Profesor, db: Session) -> None:
+    """
+    Rellena o equilibra automáticamente las horas/minutos restantes del docente usando
+    actividades NO LECTIVAS (Trabajo Pedagógico, Recreo, Ley 20.903, Coordinación, Reunión PIE)
+    sin modificar las clases de los cursos, para cuadrar exactamente su contrato.
+    """
+    bloques_pedagogicos, bloques_colab = calcular_bloques_docente(p, db)
+    minutos_aula_calc = bloques_pedagogicos * MINUTOS_POR_BLOQUE
+    minutos_colab_calc = bloques_colab * MINUTOS_POR_BLOQUE
+
+    minutos_lectivos_manual = getattr(p, "minutos_lectivos_manual", None)
+    minutos_aula = (
+        minutos_lectivos_manual
+        if (minutos_lectivos_manual is not None and minutos_lectivos_manual > 0)
+        else minutos_aula_calc
+    )
+
+    # Si las horas de aula + base mínima superan el contrato actual, ajustar contrato a un valor realista (máx 44h)
+    minutos_contrato = (p.horas_contrato or 30) * 60
+    if minutos_aula + 360 > minutos_contrato:
+        horas_necesarias = min(44, int((minutos_aula + 480 + 59) // 60))
+        p.horas_contrato = max(p.horas_contrato or 30, horas_necesarias)
+        minutos_contrato = p.horas_contrato * 60
+
+    min_ley = p.minutos_ley_20903 if getattr(p, "minutos_ley_20903", None) is not None else 240
+    min_coord = p.minutos_coordinacion if getattr(p, "minutos_coordinacion", None) is not None else 120
+    min_reunion = (
+        p.minutos_reunion_pie
+        if getattr(p, "minutos_reunion_pie", None) is not None
+        else (65 if p.tipo == "PIE" else 60)
+    )
+    min_colab_guardado = getattr(p, "minutos_colaborativo_pie", 0) or 0
+    min_colab = min_colab_guardado if min_colab_guardado > 0 else (330 if p.tipo == "PIE" and minutos_contrato >= 2160 else minutos_colab_calc)
+    min_recreo = p.minutos_recreo if getattr(p, "minutos_recreo", None) is not None else 170
+
+    base_sin_trab_ped = minutos_aula + min_ley + min_coord + min_reunion + min_colab + min_recreo
+    restante = minutos_contrato - base_sin_trab_ped
+
+    if restante >= 0:
+        min_trab_ped = restante
+    else:
+        # Si la base excedía el contrato, reducir recreo/colaborativo/ley proporcionalmente para cuadrar exacto
+        min_trab_ped = 0
+        exceso = -restante
+        reduccion_recreo = min(min_recreo, exceso)
+        min_recreo -= reduccion_recreo
+        exceso -= reduccion_recreo
+        if exceso > 0 and min_colab > minutos_colab_calc:
+            red_colab = min(min_colab - minutos_colab_calc, exceso)
+            min_colab -= red_colab
+            exceso -= red_colab
+        if exceso > 0:
+            red_reun = min(min_reunion, exceso)
+            min_reunion -= red_reun
+            exceso -= red_reun
+        if exceso > 0:
+            red_coord = min(min_coord, exceso)
+            min_coord -= red_coord
+            exceso -= red_coord
+        if exceso > 0:
+            red_ley = min(min_ley, exceso)
+            min_ley -= red_ley
+            exceso -= red_ley
+
+    p.minutos_ley_20903 = min_ley
+    p.minutos_coordinacion = min_coord
+    p.minutos_reunion_pie = min_reunion
+    p.minutos_trabajo_pedagogico = min_trab_ped
+    p.minutos_colaborativo_pie = min_colab
+    p.minutos_recreo = min_recreo
+
+    # Sincronizar bloques equivalentes de 45 min para el solver de horarios (respetando tope de jornada)
+    p.horas_ley_20903 = max(0, min(6, int(round(min_ley / MINUTOS_POR_BLOQUE))))
+    p.horas_coordinacion = max(0, min(3, int(round(min_coord / MINUTOS_POR_BLOQUE))))
+    p.horas_atencion_apoderados = max(0, min(2, int(round(min_reunion / MINUTOS_POR_BLOQUE))))
+    p.horas_trabajo_pedagogico = max(0, min(6, int(round(min_trab_ped / MINUTOS_POR_BLOQUE))))
+
+
+# =============================================================================
+# PROFESORES
+# =============================================================================
+@app.post(
+    "/profesores",
+    response_model=schemas.ProfesorResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Profesores"],
+)
+def crear_profesor(profesor: schemas.ProfesorCreate, db: Session = Depends(get_db)):
+    db_profesor = models.Profesor(
+        nombre=profesor.nombre,
+        tipo=profesor.tipo,
+        horas_contrato=profesor.horas_contrato,
+        horas_ley_20903=profesor.horas_ley_20903,
+        horas_coordinacion=profesor.horas_coordinacion,
+        horas_atencion_apoderados=profesor.horas_atencion_apoderados,
+        horas_trabajo_pedagogico=profesor.horas_trabajo_pedagogico,
+        minutos_lectivos_manual=profesor.minutos_lectivos_manual,
+        minutos_ley_20903=profesor.minutos_ley_20903 if profesor.minutos_ley_20903 is not None else profesor.horas_ley_20903 * 60,
+        minutos_coordinacion=profesor.minutos_coordinacion if profesor.minutos_coordinacion is not None else profesor.horas_coordinacion * 60,
+        minutos_reunion_pie=profesor.minutos_reunion_pie if profesor.minutos_reunion_pie is not None else profesor.horas_atencion_apoderados * 60,
+        minutos_trabajo_pedagogico=profesor.minutos_trabajo_pedagogico if profesor.minutos_trabajo_pedagogico is not None else profesor.horas_trabajo_pedagogico * 60,
+        minutos_colaborativo_pie=profesor.minutos_colaborativo_pie or 0,
+        minutos_recreo=profesor.minutos_recreo if profesor.minutos_recreo is not None else 170,
+        jornada_laboral=profesor.jornada_laboral or "COMPLETA",
+        bloques_no_disponibles=profesor.bloques_no_disponibles,
+    )
+    db.add(db_profesor)
+    db.commit()
+    db.refresh(db_profesor)
+    return enriquecer_profesor(db_profesor, db)
+
+
+@app.get(
+    "/profesores",
+    response_model=List[schemas.ProfesorResponse],
+    tags=["Profesores"],
+)
+def listar_profesores(tipo: Optional[str] = None, db: Session = Depends(get_db)):
+    query = (
+        db.query(models.Profesor)
+        .options(
+            joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.Profesor.cargas_pie),
+            joinedload(models.Profesor.grupos_colaborativos),
+        )
+    )
+    if tipo:
+        query = query.filter(models.Profesor.tipo == tipo)
+    profs = query.all()
+    return [enriquecer_profesor(p, db) for p in profs]
+
+
+@app.put(
+    "/profesores/{profesor_id}",
+    response_model=schemas.ProfesorResponse,
+    tags=["Profesores"],
+)
+def actualizar_profesor(
+    profesor_id: int, profesor_in: schemas.ProfesorCreate, db: Session = Depends(get_db)
+):
+    prof = db.query(models.Profesor).filter(models.Profesor.id == profesor_id).first()
+    if not prof:
+        raise HTTPException(status_code=404, detail="Profesor no encontrado.")
+    prof.nombre = profesor_in.nombre
+    prof.tipo = profesor_in.tipo
+    prof.horas_contrato = profesor_in.horas_contrato
+    prof.minutos_lectivos_manual = profesor_in.minutos_lectivos_manual
+    prof.minutos_ley_20903 = (
+        profesor_in.minutos_ley_20903
+        if profesor_in.minutos_ley_20903 is not None
+        else profesor_in.horas_ley_20903 * 60
+    )
+    prof.minutos_coordinacion = (
+        profesor_in.minutos_coordinacion
+        if profesor_in.minutos_coordinacion is not None
+        else profesor_in.horas_coordinacion * 60
+    )
+    prof.minutos_reunion_pie = (
+        profesor_in.minutos_reunion_pie
+        if profesor_in.minutos_reunion_pie is not None
+        else profesor_in.horas_atencion_apoderados * 60
+    )
+    prof.minutos_trabajo_pedagogico = (
+        profesor_in.minutos_trabajo_pedagogico
+        if profesor_in.minutos_trabajo_pedagogico is not None
+        else profesor_in.horas_trabajo_pedagogico * 60
+    )
+    prof.minutos_colaborativo_pie = profesor_in.minutos_colaborativo_pie or 0
+    prof.minutos_recreo = profesor_in.minutos_recreo if profesor_in.minutos_recreo is not None else 170
+
+    # Sincronizar bloques de 45 min para el solver si se enviaron minutos
+    prof.horas_ley_20903 = max(0, min(6, int(round((prof.minutos_ley_20903 or 0) / MINUTOS_POR_BLOQUE))))
+    prof.horas_coordinacion = max(0, min(3, int(round((prof.minutos_coordinacion or 0) / MINUTOS_POR_BLOQUE))))
+    prof.horas_atencion_apoderados = max(0, min(2, int(round((prof.minutos_reunion_pie or 0) / MINUTOS_POR_BLOQUE))))
+    prof.horas_trabajo_pedagogico = max(0, min(6, int(round((prof.minutos_trabajo_pedagogico or 0) / MINUTOS_POR_BLOQUE))))
+
+    prof.jornada_laboral = profesor_in.jornada_laboral or "COMPLETA"
+    prof.bloques_no_disponibles = profesor_in.bloques_no_disponibles
+    db.commit()
+    db.refresh(prof)
+    return enriquecer_profesor(prof, db)
+
+
+@app.post(
+    "/profesores/{profesor_id}/auto-rellenar",
+    response_model=schemas.ProfesorResponse,
+    tags=["Profesores"],
+)
+def endpoint_auto_rellenar_profesor(profesor_id: int, db: Session = Depends(get_db)):
+    prof = (
+        db.query(models.Profesor)
+        .options(
+            joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.Profesor.cargas_pie),
+            joinedload(models.Profesor.grupos_colaborativos),
+        )
+        .filter(models.Profesor.id == profesor_id)
+        .first()
+    )
+    if not prof:
+        raise HTTPException(status_code=404, detail="Profesor no encontrado.")
+    auto_rellenar_horas_profesor(prof, db)
+    db.commit()
+    db.refresh(prof)
+    return enriquecer_profesor(prof, db)
+
+
+@app.post(
+    "/profesores/auto-rellenar-todos",
+    response_model=List[schemas.ProfesorResponse],
+    tags=["Profesores"],
+)
+def endpoint_auto_rellenar_todos(db: Session = Depends(get_db)):
+    profs = (
+        db.query(models.Profesor)
+        .options(
+            joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.Profesor.cargas_pie),
+            joinedload(models.Profesor.grupos_colaborativos),
+        )
+        .all()
+    )
+    for p in profs:
+        auto_rellenar_horas_profesor(p, db)
+    db.commit()
+    return [enriquecer_profesor(p, db) for p in profs]
+
+
+@app.delete("/profesores/{profesor_id}", tags=["Profesores"])
+def eliminar_profesor(profesor_id: int, db: Session = Depends(get_db)):
+    prof = db.query(models.Profesor).filter(models.Profesor.id == profesor_id).first()
+    if not prof:
+        raise HTTPException(status_code=404, detail="Profesor no encontrado.")
+    db.execute(
+        models.grupo_colaborativo_profesores.delete().where(
+            models.grupo_colaborativo_profesores.c.profesor_id == profesor_id
+        )
+    )
+    db.query(models.BandaElectivaItem).filter(models.BandaElectivaItem.profesor_id == profesor_id).delete()
+    cargas = db.query(models.CargaAcademica).filter(
+        (models.CargaAcademica.profesor_regular_id == profesor_id)
+        | (models.CargaAcademica.profesor_pie_id == profesor_id)
+    ).all()
+    for c in cargas:
+        db.delete(c)
+    db.query(models.HorarioGenerado).filter(
+        (models.HorarioGenerado.profesor_id == profesor_id)
+        | (models.HorarioGenerado.profesor_pie_id == profesor_id)
+    ).delete()
+    db.delete(prof)
+    db.commit()
+    return {"message": f"Profesor '{prof.nombre}' y sus asignaciones fueron eliminados."}
+
+
+# =============================================================================
+# CURSOS
+# =============================================================================
+@app.post(
+    "/cursos",
+    response_model=schemas.CursoResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Cursos"],
+)
+def crear_curso(curso: schemas.CursoCreate, db: Session = Depends(get_db)):
+    db_curso = models.Curso(
+        nombre=curso.nombre,
+        nivel=curso.nivel,
+        jornada=curso.jornada or "COMPLETA",
+    )
+    db.add(db_curso)
+    db.commit()
+    db.refresh(db_curso)
+    return db_curso
+
+
+@app.get(
+    "/cursos",
+    response_model=List[schemas.CursoResponse],
+    tags=["Cursos"],
+)
+def listar_cursos(nivel: Optional[str] = None, db: Session = Depends(get_db)):
+    query = db.query(models.Curso)
+    if nivel:
+        query = query.filter(models.Curso.nivel == nivel)
+    return query.all()
+
+
+@app.put(
+    "/cursos/{curso_id}",
+    response_model=schemas.CursoResponse,
+    tags=["Cursos"],
+)
+def actualizar_curso(
+    curso_id: int, curso_in: schemas.CursoCreate, db: Session = Depends(get_db)
+):
+    curso = db.query(models.Curso).filter(models.Curso.id == curso_id).first()
+    if not curso:
+        raise HTTPException(status_code=404, detail="Curso no encontrado.")
+    curso.nombre = curso_in.nombre
+    curso.nivel = curso_in.nivel
+    curso.jornada = curso_in.jornada or "COMPLETA"
+    db.commit()
+    db.refresh(curso)
+    return curso
+
+
+@app.delete("/cursos/{curso_id}", tags=["Cursos"])
+def eliminar_curso(curso_id: int, db: Session = Depends(get_db)):
+    curso = db.query(models.Curso).filter(models.Curso.id == curso_id).first()
+    if not curso:
+        raise HTTPException(status_code=404, detail="Curso no encontrado.")
+    db.execute(
+        models.banda_electiva_cursos.delete().where(
+            models.banda_electiva_cursos.c.curso_id == curso_id
+        )
+    )
+    db.query(models.HorarioGenerado).filter(models.HorarioGenerado.curso_id == curso_id).delete()
+    db.delete(curso)
+    db.commit()
+    return {"message": f"Curso '{curso.nombre}' eliminado exitosamente."}
+
+
+# =============================================================================
+# MATERIAS / ASIGNATURAS
+# =============================================================================
+@app.post(
+    "/materias",
+    response_model=schemas.MateriaResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Materias"],
+)
+def crear_materia(materia: schemas.MateriaCreate, db: Session = Depends(get_db)):
+    existente = db.query(models.Materia).filter(models.Materia.nombre == materia.nombre).first()
+    if existente:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"La materia '{materia.nombre}' ya existe en el catálogo.",
+        )
+    db_materia = models.Materia(
+        nombre=materia.nombre,
+        area=materia.area or "General",
+    )
+    db.add(db_materia)
+    db.commit()
+    db.refresh(db_materia)
+    return db_materia
+
+
+@app.get(
+    "/materias",
+    response_model=List[schemas.MateriaResponse],
+    tags=["Materias"],
+)
+def listar_materias(db: Session = Depends(get_db)):
+    return db.query(models.Materia).order_by(models.Materia.nombre).all()
+
+
+@app.put(
+    "/materias/{materia_id}",
+    response_model=schemas.MateriaResponse,
+    tags=["Materias"],
+)
+def actualizar_materia(
+    materia_id: int, materia_in: schemas.MateriaCreate, db: Session = Depends(get_db)
+):
+    materia = db.query(models.Materia).filter(models.Materia.id == materia_id).first()
+    if not materia:
+        raise HTTPException(status_code=404, detail="Materia no encontrada.")
+    materia.nombre = materia_in.nombre
+    materia.area = materia_in.area or "General"
+    db.commit()
+    db.refresh(materia)
+    return materia
+
+
+@app.delete("/materias/{materia_id}", tags=["Materias"])
+def eliminar_materia(materia_id: int, db: Session = Depends(get_db)):
+    materia = db.query(models.Materia).filter(models.Materia.id == materia_id).first()
+    if not materia:
+        raise HTTPException(status_code=404, detail="Materia no encontrada.")
+    db.delete(materia)
+    db.commit()
+    return {"message": f"Materia '{materia.nombre}' eliminada exitosamente."}
+
+
+# =============================================================================
+# CARGAS ACADÉMICAS
+# =============================================================================
+@app.post(
+    "/cargas-academicas",
+    response_model=schemas.CargaAcademicaResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Cargas Académicas"],
+)
+def crear_carga_academica(
+    carga: schemas.CargaAcademicaCreate, db: Session = Depends(get_db)
+):
+    curso = db.query(models.Curso).filter(models.Curso.id == carga.curso_id).first()
+    if not curso:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Curso con id {carga.curso_id} no encontrado.",
+        )
+
+    prof_reg = (
+        db.query(models.Profesor)
+        .filter(models.Profesor.id == carga.profesor_regular_id)
+        .first()
+    )
+    if not prof_reg:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Profesor Regular con id {carga.profesor_regular_id} no encontrado.",
+        )
+
+    bloques_totales = carga.bloques_totales or carga.bloques_requeridos or 4
+    co_doc = carga.bloques_co_docencia or 0
+    ar = carga.bloques_aula_recursos or 0
+    colab = carga.horas_colaborativo or 0
+    requiere_pie = bool(carga.requiere_pie or co_doc > 0 or ar > 0 or colab > 0)
+
+    if requiere_pie and not carga.profesor_pie_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Si la carga incluye Co-Docencia, Aula de Recursos o Colaborativo, debe especificar un Educador/a PIE.",
+        )
+
+    if carga.profesor_pie_id:
+        prof_pie = (
+            db.query(models.Profesor)
+            .filter(models.Profesor.id == carga.profesor_pie_id)
+            .first()
+        )
+        if not prof_pie:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Profesor PIE con id {carga.profesor_pie_id} no encontrado.",
+            )
+
+    nombre_asignatura = carga.asignatura
+    if carga.materia_id:
+        materia_obj = db.query(models.Materia).filter(models.Materia.id == carga.materia_id).first()
+        if materia_obj:
+            nombre_asignatura = materia_obj.nombre
+
+    if not nombre_asignatura:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Debe indicar el nombre de la asignatura o seleccionar una materia existente.",
+        )
+
+    db_carga = models.CargaAcademica(
+        profesor_regular_id=carga.profesor_regular_id,
+        profesor_pie_id=carga.profesor_pie_id,
+        curso_id=carga.curso_id,
+        asignatura=nombre_asignatura,
+        bloques_totales=bloques_totales,
+        bloques_co_docencia=co_doc,
+        bloques_aula_recursos=ar,
+        horas_colaborativo=colab,
+        requiere_pie=requiere_pie,
+    )
+    db.add(db_carga)
+    db.commit()
+    db.refresh(db_carga)
+    return db_carga
+
+
+@app.get(
+    "/cargas-academicas",
+    response_model=List[schemas.CargaAcademicaResponse],
+    tags=["Cargas Académicas"],
+)
+def listar_cargas_academicas(
+    curso_id: Optional[int] = None, db: Session = Depends(get_db)
+):
+    query = (
+        db.query(models.CargaAcademica)
+        .options(
+            joinedload(models.CargaAcademica.profesor_regular),
+            joinedload(models.CargaAcademica.profesor_pie),
+            joinedload(models.CargaAcademica.curso),
+        )
+    )
+    if curso_id:
+        query = query.filter(models.CargaAcademica.curso_id == curso_id)
+    return query.all()
+
+
+@app.put(
+    "/cargas-academicas/{carga_id}",
+    response_model=schemas.CargaAcademicaResponse,
+    tags=["Cargas Académicas"],
+)
+def actualizar_carga_academica(
+    carga_id: int, carga_in: schemas.CargaAcademicaCreate, db: Session = Depends(get_db)
+):
+    carga = db.query(models.CargaAcademica).filter(models.CargaAcademica.id == carga_id).first()
+    if not carga:
+        raise HTTPException(status_code=404, detail="Carga académica no encontrada.")
+
+    bloques_totales = carga_in.bloques_totales or carga_in.bloques_requeridos or 4
+    co_doc = carga_in.bloques_co_docencia or 0
+    ar = carga_in.bloques_aula_recursos or 0
+    colab = carga_in.horas_colaborativo or 0
+    requiere_pie = bool(carga_in.requiere_pie or co_doc > 0 or ar > 0 or colab > 0)
+
+    nombre_asignatura = carga_in.asignatura
+    if carga_in.materia_id:
+        materia_obj = db.query(models.Materia).filter(models.Materia.id == carga_in.materia_id).first()
+        if materia_obj:
+            nombre_asignatura = materia_obj.nombre
+
+    carga.curso_id = carga_in.curso_id
+    carga.profesor_regular_id = carga_in.profesor_regular_id
+    carga.profesor_pie_id = carga_in.profesor_pie_id if requiere_pie else None
+    if nombre_asignatura:
+        carga.asignatura = nombre_asignatura
+    carga.bloques_totales = bloques_totales
+    carga.bloques_co_docencia = co_doc
+    carga.bloques_aula_recursos = ar
+    carga.horas_colaborativo = colab
+    carga.requiere_pie = requiere_pie
+    db.commit()
+    db.refresh(carga)
+    return (
+        db.query(models.CargaAcademica)
+        .options(
+            joinedload(models.CargaAcademica.profesor_regular),
+            joinedload(models.CargaAcademica.profesor_pie),
+            joinedload(models.CargaAcademica.curso),
+        )
+        .filter(models.CargaAcademica.id == carga.id)
+        .first()
+    )
+
+
+@app.delete("/cargas-academicas/{carga_id}", tags=["Cargas Académicas"])
+def eliminar_carga_academica(carga_id: int, db: Session = Depends(get_db)):
+    carga = db.query(models.CargaAcademica).filter(models.CargaAcademica.id == carga_id).first()
+    if not carga:
+        raise HTTPException(status_code=404, detail="Carga académica no encontrada.")
+    db.delete(carga)
+    db.query(models.HorarioGenerado).delete()
+    db.commit()
+    return {"message": f"Carga de '{carga.asignatura}' eliminada exitosamente."}
+
+
+# =============================================================================
+# GRUPOS DE TRABAJO COLABORATIVO (Decreto 170 / Departamentos)
+# =============================================================================
+@app.post(
+    "/grupos-colaborativos",
+    response_model=schemas.GrupoColaborativoResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Trabajo Colaborativo"],
+)
+def crear_grupo_colaborativo(
+    grupo_in: schemas.GrupoColaborativoCreate, db: Session = Depends(get_db)
+):
+    profesores = (
+        db.query(models.Profesor)
+        .filter(models.Profesor.id.in_(grupo_in.profesores_ids))
+        .all()
+    )
+    if len(profesores) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Un grupo colaborativo debe tener al menos 2 profesores registrados.",
+        )
+
+    nuevo_grupo = models.GrupoColaborativo(
+        nombre=grupo_in.nombre,
+        bloques_semanales=grupo_in.bloques_semanales,
+        profesores=profesores,
+    )
+    db.add(nuevo_grupo)
+    db.commit()
+    db.refresh(nuevo_grupo)
+
+    return schemas.GrupoColaborativoResponse(
+        id=nuevo_grupo.id,
+        nombre=nuevo_grupo.nombre,
+        bloques_semanales=nuevo_grupo.bloques_semanales,
+        profesores=[enriquecer_profesor(p, db) for p in nuevo_grupo.profesores],
+    )
+
+
+@app.get(
+    "/grupos-colaborativos",
+    response_model=List[schemas.GrupoColaborativoResponse],
+    tags=["Trabajo Colaborativo"],
+)
+def listar_grupos_colaborativos(db: Session = Depends(get_db)):
+    grupos = (
+        db.query(models.GrupoColaborativo)
+        .options(joinedload(models.GrupoColaborativo.profesores))
+        .all()
+    )
+    return [
+        schemas.GrupoColaborativoResponse(
+            id=g.id,
+            nombre=g.nombre,
+            bloques_semanales=g.bloques_semanales,
+            profesores=[enriquecer_profesor(p, db) for p in g.profesores],
+        )
+        for g in grupos
+    ]
+
+
+@app.put(
+    "/grupos-colaborativos/{grupo_id}",
+    response_model=schemas.GrupoColaborativoResponse,
+    tags=["Trabajo Colaborativo"],
+)
+def actualizar_grupo_colaborativo(
+    grupo_id: int, grupo_in: schemas.GrupoColaborativoCreate, db: Session = Depends(get_db)
+):
+    grupo = db.query(models.GrupoColaborativo).filter(models.GrupoColaborativo.id == grupo_id).first()
+    if not grupo:
+        raise HTTPException(status_code=404, detail="Grupo colaborativo no encontrado.")
+    profesores = (
+        db.query(models.Profesor)
+        .filter(models.Profesor.id.in_(grupo_in.profesores_ids))
+        .all()
+    )
+    if len(profesores) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Un grupo colaborativo debe tener al menos 2 profesores registrados.",
+        )
+    grupo.nombre = grupo_in.nombre
+    grupo.bloques_semanales = grupo_in.bloques_semanales
+    grupo.profesores = profesores
+    db.commit()
+    db.refresh(grupo)
+    return schemas.GrupoColaborativoResponse(
+        id=grupo.id,
+        nombre=grupo.nombre,
+        bloques_semanales=grupo.bloques_semanales,
+        profesores=[enriquecer_profesor(p, db) for p in grupo.profesores],
+    )
+
+
+@app.delete("/grupos-colaborativos/{grupo_id}", tags=["Trabajo Colaborativo"])
+def eliminar_grupo_colaborativo(grupo_id: int, db: Session = Depends(get_db)):
+    grupo = (
+        db.query(models.GrupoColaborativo)
+        .filter(models.GrupoColaborativo.id == grupo_id)
+        .first()
+    )
+    if not grupo:
+        raise HTTPException(status_code=404, detail="Grupo colaborativo no encontrado.")
+    db.execute(
+        models.grupo_colaborativo_profesores.delete().where(
+            models.grupo_colaborativo_profesores.c.grupo_id == grupo_id
+        )
+    )
+    db.query(models.HorarioGenerado).filter(models.HorarioGenerado.grupo_colaborativo_id == grupo_id).delete()
+    db.delete(grupo)
+    db.commit()
+    return {"message": f"Grupo colaborativo '{grupo.nombre}' eliminado exitosamente."}
+
+
+# =============================================================================
+# BANDAS DE ELECTIVOS SIMULTÁNEOS (3° y 4° Medio)
+# =============================================================================
+@app.post(
+    "/bandas-electivas",
+    response_model=schemas.BandaElectivaResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Bandas Electivas"],
+)
+def crear_banda_electiva(
+    banda_in: schemas.BandaElectivaCreate, db: Session = Depends(get_db)
+):
+    cursos = (
+        db.query(models.Curso)
+        .filter(models.Curso.id.in_(banda_in.cursos_ids))
+        .all()
+    )
+    if not cursos:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Debe asociar al menos un curso a la banda electiva.",
+        )
+
+    nueva_banda = models.BandaElectiva(
+        nombre=banda_in.nombre,
+        bloques_semanales=banda_in.bloques_semanales,
+        preferencia_horario=banda_in.preferencia_horario,
+        cursos=cursos,
+    )
+    db.add(nueva_banda)
+    db.flush()
+
+    for item in banda_in.items:
+        prof = db.query(models.Profesor).filter(models.Profesor.id == item.profesor_id).first()
+        if not prof:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Profesor con id {item.profesor_id} no encontrado para el electivo '{item.asignatura}'.",
+            )
+        nuevo_item = models.BandaElectivaItem(
+            banda_id=nueva_banda.id,
+            profesor_id=item.profesor_id,
+            asignatura=item.asignatura,
+        )
+        db.add(nuevo_item)
+
+    db.commit()
+    db.refresh(nueva_banda)
+
+    return (
+        db.query(models.BandaElectiva)
+        .options(
+            joinedload(models.BandaElectiva.cursos),
+            joinedload(models.BandaElectiva.items).joinedload(models.BandaElectivaItem.profesor),
+        )
+        .filter(models.BandaElectiva.id == nueva_banda.id)
+        .first()
+    )
+
+
+@app.get(
+    "/bandas-electivas",
+    response_model=List[schemas.BandaElectivaResponse],
+    tags=["Bandas Electivas"],
+)
+def listar_bandas_electivas(db: Session = Depends(get_db)):
+    return (
+        db.query(models.BandaElectiva)
+        .options(
+            joinedload(models.BandaElectiva.cursos),
+            joinedload(models.BandaElectiva.items).joinedload(models.BandaElectivaItem.profesor),
+        )
+        .all()
+    )
+
+
+@app.put(
+    "/bandas-electivas/{banda_id}",
+    response_model=schemas.BandaElectivaResponse,
+    tags=["Bandas Electivas"],
+)
+def actualizar_banda_electiva(
+    banda_id: int, banda_in: schemas.BandaElectivaCreate, db: Session = Depends(get_db)
+):
+    banda = db.query(models.BandaElectiva).filter(models.BandaElectiva.id == banda_id).first()
+    if not banda:
+        raise HTTPException(status_code=404, detail="Banda electiva no encontrada.")
+    cursos = (
+        db.query(models.Curso)
+        .filter(models.Curso.id.in_(banda_in.cursos_ids))
+        .all()
+    )
+    if not cursos:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Debe asociar al menos un curso a la banda electiva.",
+        )
+    banda.nombre = banda_in.nombre
+    banda.bloques_semanales = banda_in.bloques_semanales
+    banda.preferencia_horario = banda_in.preferencia_horario
+    banda.cursos = cursos
+
+    db.query(models.BandaElectivaItem).filter(models.BandaElectivaItem.banda_id == banda.id).delete()
+    for item in banda_in.items:
+        nuevo_item = models.BandaElectivaItem(
+            banda_id=banda.id,
+            profesor_id=item.profesor_id,
+            asignatura=item.asignatura,
+        )
+        db.add(nuevo_item)
+
+    db.commit()
+    db.refresh(banda)
+    return (
+        db.query(models.BandaElectiva)
+        .options(
+            joinedload(models.BandaElectiva.cursos),
+            joinedload(models.BandaElectiva.items).joinedload(models.BandaElectivaItem.profesor),
+        )
+        .filter(models.BandaElectiva.id == banda.id)
+        .first()
+    )
+
+
+@app.delete("/bandas-electivas/{banda_id}", tags=["Bandas Electivas"])
+def eliminar_banda_electiva(banda_id: int, db: Session = Depends(get_db)):
+    banda = (
+        db.query(models.BandaElectiva)
+        .filter(models.BandaElectiva.id == banda_id)
+        .first()
+    )
+    if not banda:
+        raise HTTPException(status_code=404, detail="Banda electiva no encontrada.")
+    db.execute(
+        models.banda_electiva_cursos.delete().where(
+            models.banda_electiva_cursos.c.banda_id == banda_id
+        )
+    )
+    db.query(models.HorarioGenerado).filter(models.HorarioGenerado.banda_electiva_id == banda_id).delete()
+    db.delete(banda)
+    db.commit()
+    return {"message": f"Banda electiva '{banda.nombre}' eliminada exitosamente."}
+
+
+# =============================================================================
+# MOTOR DE HORARIOS (Google OR-Tools Solver)
+# =============================================================================
+@app.get(
+    "/diagnosticar-horario",
+    tags=["Motor de Horarios"],
+)
+def diagnosticar_horario(db: Session = Depends(get_db)):
+    """
+    Analiza la base de datos e informa exactamente qué curso, asignatura o docente
+    tiene topes o exceso de bloques antes de ejecutar el solver.
+    """
+    solver_service = TimetableSolverService(db=db)
+    return solver_service.diagnosticar_conflictos()
+
+
+@app.post(
+    "/auto-ajustar-conflictos",
+    tags=["Motor de Horarios"],
+)
+def auto_ajustar_y_generar(db: Session = Depends(get_db)):
+    """
+    Corrige automáticamente los topes matemáticos detectados (ej. cursos que superan el máximo
+    semanal de bloques hasta su hora de salida o sobrecarga de bloques dobles) y genera el horario.
+    """
+    solver_service = TimetableSolverService(db=db)
+    cambios = solver_service.auto_ajustar_conflictos()
+
+    # Sincronizar el desglose de horas y minutos de todos los docentes tras ajustar bloques
+    profesores = (
+        db.query(models.Profesor)
+        .options(
+            joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.Profesor.cargas_pie),
+            joinedload(models.Profesor.grupos_colaborativos),
+        )
+        .all()
+    )
+    for p in profesores:
+        auto_rellenar_horas_profesor(p, db)
+    db.commit()
+
+    resultado = solver_service.resolver_y_guardar(max_time_seconds=30)
+    if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=resultado["message"],
+        )
+    resultado["cambios_aplicados"] = cambios
+    if cambios:
+        resultado["message"] = (
+            f"Se corrigieron {len(cambios)} tope(s) automáticamente y se generó el horario ({resultado['status']}):\n• "
+            + "\n• ".join(cambios)
+        )
+    return resultado
+
+
+@app.post(
+    "/generar-horario",
+    response_model=schemas.GenerarHorarioResponse,
+    tags=["Motor de Horarios"],
+)
+def generar_horario(db: Session = Depends(get_db)):
+    """
+    Ejecuta el solver de programación por restricciones (Google OR-Tools CP-SAT)
+    con el modelo integral para Básica, Media y EPJA.
+    """
+    solver_service = TimetableSolverService(db=db)
+    resultado = solver_service.resolver_y_guardar(max_time_seconds=30)
+
+    if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=resultado["message"],
+        )
+
+    return resultado
+
+
+@app.get(
+    "/horarios",
+    response_model=schemas.GenerarHorarioResponse,
+    tags=["Motor de Horarios"],
+)
+def obtener_horario_actual(db: Session = Depends(get_db)):
+    """
+    Obtiene el horario generado persistido en la base de datos con tipificación
+    de actividades (Clase Regular, Co-Docencia, AR, Electivo, Colaborativo, Ley 20.903).
+    """
+    horarios_db = db.query(models.HorarioGenerado).all()
+    profs_dict = {p.id: p for p in db.query(models.Profesor).all()}
+    cursos_dict = {c.id: c for c in db.query(models.Curso).all()}
+    cargas_dict = {c.id: c for c in db.query(models.CargaAcademica).all()}
+    bandas_dict = {
+        b.id: b
+        for b in db.query(models.BandaElectiva)
+        .options(joinedload(models.BandaElectiva.cursos))
+        .all()
+    }
+    grupos_dict = {
+        g.id: g
+        for g in db.query(models.GrupoColaborativo)
+        .options(joinedload(models.GrupoColaborativo.profesores))
+        .all()
+    }
+
+    horarios_detallados = []
+    for h in horarios_db:
+        carga = cargas_dict.get(h.carga_academica_id)
+        prof_reg = profs_dict.get(h.profesor_id)
+        prof_pie = profs_dict.get(h.profesor_pie_id)
+        curso = cursos_dict.get(h.curso_id)
+
+        bnd = bandas_dict.get(h.banda_electiva_id) if h.banda_electiva_id else None
+        grp = grupos_dict.get(h.grupo_colaborativo_id) if h.grupo_colaborativo_id else None
+
+        curso_nombre = curso.nombre if curso else "Sin curso (No lectiva)"
+        curso_nivel = curso.nivel if curso else "General"
+        cursos_ids = [curso.id] if curso else []
+        profesores_nombres = []
+
+        if bnd:
+            curso_nombre = " y ".join([c.nombre for c in bnd.cursos])
+            curso_nivel = "Media"
+            cursos_ids = [c.id for c in bnd.cursos]
+
+        if grp:
+            profesores_nombres = [p.nombre for p in grp.profesores]
+
+        horarios_detallados.append({
+            "id": h.id,
+            "carga_academica_id": h.carga_academica_id,
+            "banda_electiva_id": h.banda_electiva_id,
+            "grupo_colaborativo_id": h.grupo_colaborativo_id,
+            "dia": h.dia,
+            "bloque": h.bloque,
+            "tipo_actividad": h.tipo_actividad or "CLASE_REGULAR",
+            "titulo": h.titulo,
+            "asignatura": carga.asignatura if carga else h.titulo,
+            "curso_id": curso.id if curso else None,
+            "curso_nombre": curso_nombre,
+            "curso_nivel": curso_nivel,
+            "profesor_regular_id": prof_reg.id if prof_reg else None,
+            "profesor_regular_nombre": prof_reg.nombre if prof_reg else None,
+            "profesor_pie_id": prof_pie.id if prof_pie else None,
+            "profesor_pie_nombre": prof_pie.nombre if prof_pie else None,
+            "requiere_pie": h.tipo_actividad in ("CO_DOCENCIA", "AULA_RECURSOS"),
+            "cursos_ids": cursos_ids,
+            "profesores_nombres": profesores_nombres,
+        })
+
+    return {
+        "status": "OPTIMAL" if horarios_detallados else "EMPTY",
+        "message": f"Se obtuvieron {len(horarios_detallados)} asignaciones.",
+        "total_bloques_programados": len(horarios_detallados),
+        "total_cargas": len(cargas_dict) + len(bandas_dict),
+        "horarios": horarios_detallados,
+    }
+
+
+# =============================================================================
+# SEED DEMO DATA (Datos reales de cursos.md: Colegio A-Lafken Pre-Kínder a 4° Medio)
+# =============================================================================
+@app.post(
+    "/seed-demo-data",
+    tags=["Utilidades"],
+)
+def poblar_datos_de_prueba(db: Session = Depends(get_db)):
+    """
+    Puebla la base de datos con la nómina docente y malla curricular oficial de cursos.md (Colegio A-Lafken):
+    - 14 Cursos (Pre-Kínder a 4° Medio, 1 curso por nivel sin letras A/B).
+    - 31 Docentes reales (24 Regulares + 7 Educadoras PIE del Programa de Integración Escolar).
+    - 3 Bandas de Electivos simultáneos (6 bloques semanales cada una = 18 bloques) compartidas entre 3° y 4° Medio:
+      * Banda Electivo 1: Participación y Argumentación, Biología Molecular, Artes Visuales Audiovisuales y Multimedia.
+      * Banda Electivo 2: Comprensión Histórica del Presente, Pensamiento Computacional.
+      * Banda Electivo 3: Ciencias del Ejercicio Físico y Deportivo, Interpretación Musical.
+    """
+    # 1. Limpiar todas las tablas y relaciones intermedias
+    db.query(models.HorarioGenerado).delete()
+    db.execute(models.banda_electiva_cursos.delete())
+    db.execute(models.grupo_colaborativo_profesores.delete())
+    db.query(models.BandaElectivaItem).delete()
+    db.query(models.BandaElectiva).delete()
+    db.query(models.GrupoColaborativo).delete()
+    db.query(models.CargaAcademica).delete()
+    db.query(models.Curso).delete()
+    db.query(models.Profesor).delete()
+    db.query(models.Materia).delete()
+    db.commit()
+
+    # 2. Catálogo de Materias Oficiales (según cursos.md)
+    materias_data = [
+        {"nombre": "Lenguaje y Comunicación", "area": "Humanista"},
+        {"nombre": "Lengua y Literatura", "area": "Humanista"},
+        {"nombre": "Lenguaje y Literatura", "area": "Humanista"},
+        {"nombre": "Lenguaje: Idioma Extranjero Inglés", "area": "Idiomas"},
+        {"nombre": "Matemática", "area": "Científica"},
+        {"nombre": "Ciencias Naturales", "area": "Científica"},
+        {"nombre": "Ciencias Naturales: Biología", "area": "Científica"},
+        {"nombre": "Ciencias Naturales: Química", "area": "Científica"},
+        {"nombre": "Ciencias Naturales: Física", "area": "Científica"},
+        {"nombre": "Ciencias para la Ciudadanía", "area": "Científica"},
+        {"nombre": "Historia, Geografía y Cs. Sociales", "area": "Humanista"},
+        {"nombre": "Educación Ciudadana", "area": "Humanista"},
+        {"nombre": "Filosofía", "area": "Humanista"},
+        {"nombre": "Educación Física y Salud", "area": "Deportiva"},
+        {"nombre": "Música", "area": "Artística"},
+        {"nombre": "Artes Visuales", "area": "Artística"},
+        {"nombre": "Tecnología", "area": "Tecnológica"},
+        {"nombre": "Orientación", "area": "Formación"},
+        {"nombre": "Consejo de Curso", "area": "Formación"},
+        {"nombre": "Orientación y Consejo de Curso", "area": "Formación"},
+        {"nombre": "Tecnología / Orientación", "area": "Formación"},
+        {"nombre": "Taller PAES", "area": "Científica"},
+        # Electivos 3° y 4° Medio
+        {"nombre": "Comprensión Histórica del Presente", "area": "Humanista"},
+        {"nombre": "Pensamiento Computacional", "area": "Tecnológica"},
+        {"nombre": "Participación y Argumentación", "area": "Humanista"},
+        {"nombre": "Biología Molecular", "area": "Científica"},
+        {"nombre": "Ciencias del ejercicio físico y deportivo", "area": "Deportiva"},
+        {"nombre": "Interpretación Musical", "area": "Artística"},
+        {"nombre": "Artes Visuales, Audiovisuales y Multimedia", "area": "Artística"},
+        # Parvularia
+        {"nombre": "Pensamiento Matemático Infantil", "area": "Científica"},
+        {"nombre": "Lenguaje Verbal y Fomento Lector", "area": "Humanista"},
+        {"nombre": "Exploración del Entorno Natural", "area": "Científica"},
+        {"nombre": "Lenguaje Artístico Infantil", "area": "Artística"},
+        {"nombre": "Convivencia y Ciudadanía Infantil", "area": "Humanista"},
+        {"nombre": "Motricidad y Hábitos", "area": "Deportiva"},
+    ]
+    for m in materias_data:
+        db.add(models.Materia(**m))
+    db.commit()
+
+    # 3. Planta Docente Real de cursos.md (Colegio A-Lafken)
+    profesores_data = [
+        # --- Educación Media y 2° Ciclo Básica (según cursos.md) ---
+        {"nombre": "Catalina Gaule López (cgaule@alafken.cl)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Andrea Carrasco Muñoz (acarrasco@alafken.cl - Jefa 3°M)", "tipo": "Regular", "horas_contrato": 30, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Alexis Fuentes Torres (afuentes@alafken.cl - Jefe 1°M)", "tipo": "Regular", "horas_contrato": 30, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Camila Carrillo Ramírez (ccarrillo@alafken.cl - Jefa 6°B)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Vicente Rodríguez Arias (vrodriguez@alafken.cl)", "tipo": "Regular", "horas_contrato": 30, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Erison Bravo Matamala (ebravo@alafken.cl - Jefe 4°M)", "tipo": "Regular", "horas_contrato": 32, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Nicol Verdugo Retamal (nverdugo@alafken.cl - Jefa 2°M)", "tipo": "Regular", "horas_contrato": 32, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Michel Llévenes Flores (mllevenes@alafken.cl)", "tipo": "Regular", "horas_contrato": 36, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Yarela Alarcón Castillo (yalarcon@alafken.cl)", "tipo": "Regular", "horas_contrato": 22, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Daniel Lavanderos Fernández (dlavanderos@alafken.cl)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Cristian Alegría Marchant (calegria@alafken.cl)", "tipo": "Regular", "horas_contrato": 14, "horas_ley_20903": 2, "horas_coordinacion": 1, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Nicolás Hermosilla (nhermosilla@alafken.cl)", "tipo": "Regular", "horas_contrato": 12, "horas_ley_20903": 2, "horas_coordinacion": 1, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Gabriela Utreras Opazo (gutreras@alafken.cl)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Robinson Faúndez Araneda (rfaundez@alafken.cl - Jefe 7°B)", "tipo": "Regular", "horas_contrato": 36, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Daniela Albornoz Alarcón (dalbornoz@alafken.cl - Jefa 8°B)", "tipo": "Regular", "horas_contrato": 30, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+
+        # --- Educación Básica 1° y 2° Ciclo (según cursos.md) ---
+        {"nombre": "Patricia Contreras Monsalve (pcontreras@alafken.cl)", "tipo": "Regular", "horas_contrato": 28, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Cecilia Opazo Morales (copazo@alafken.cl)", "tipo": "Regular", "horas_contrato": 24, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Carla Srain Cerna (csrain@alafken.cl - Jefa 4°B)", "tipo": "Regular", "horas_contrato": 30, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Ana María Ortiz (amortiz@alafken.cl - Jefa 3°B)", "tipo": "Regular", "horas_contrato": 26, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Soledad Contreras Ruiz (scontreras@alafken.cl)", "tipo": "Regular", "horas_contrato": 20, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Paulina Gacitúa Moraga (pgacitua@alafken.cl - Jefa 2°B)", "tipo": "Regular", "horas_contrato": 36, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Daniela Neira Neira (dneira@alafken.cl - Jefa 1°B)", "tipo": "Regular", "horas_contrato": 36, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+
+        # --- Educación Parvularia (Pre-Kínder y Kínder) ---
+        {"nombre": "Educadora Romina Lemus (Educadora Kínder - Mañana)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "MAÑANA", "bloques_no_disponibles": "Miércoles|Bloque 8,Miércoles|Bloque 9,Miércoles|Bloque 10,Jueves|Bloque 8,Jueves|Bloque 9,Jueves|Bloque 10,Viernes|Bloque 7,Viernes|Bloque 8,Viernes|Bloque 9,Viernes|Bloque 10"},
+        {"nombre": "Educadora Rossie Dunn (Educadora Pre-Kínder - Tarde)", "tipo": "Regular", "horas_contrato": 30, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "TARDE", "bloques_no_disponibles": "Viernes|Bloque 1,Viernes|Bloque 2,Viernes|Bloque 3,Viernes|Bloque 4,Viernes|Bloque 5,Viernes|Bloque 6"},
+
+        # --- Educadoras Programa de Integración Escolar PIE (según cursos.md) ---
+        {"nombre": "Susana Reyes Lagos (PIE 1°M a 4°M)", "tipo": "PIE", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Nadia Jeréz Silva (PIE 7°B y 8°B)", "tipo": "PIE", "horas_contrato": 30, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Valeria Barrientos Torres (vbarrientos@alafken.cl - Jefa 5°B / PIE 5° y 6°B)", "tipo": "PIE", "horas_contrato": 32, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Leslie Palma Rocha (PIE 4°B)", "tipo": "PIE", "horas_contrato": 24, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "María José Muñoz (PIE 3°B)", "tipo": "PIE", "horas_contrato": 24, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Valentina Castel Romero (PIE 1°B y 2°B)", "tipo": "PIE", "horas_contrato": 32, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Educadora Ana Karen Zenteno (PIE Parvularia)", "tipo": "PIE", "horas_contrato": 28, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+    ]
+
+    p_map = {}
+    for p_info in profesores_data:
+        p_obj = models.Profesor(**p_info)
+        db.add(p_obj)
+        db.flush()
+        p_map[p_info["nombre"]] = p_obj.id
+
+    # 4. 14 Cursos únicos: Pre-Kínder a 4° Medio (1 por nivel, sin A ni B)
+    cursos_data = [
+        {"nombre": "Pre-Kínder", "nivel": "Parvularia", "jornada": "TARDE"},
+        {"nombre": "Kínder", "nivel": "Parvularia", "jornada": "MAÑANA"},
+        {"nombre": "1° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "2° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "3° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "4° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "5° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "6° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "7° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "8° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
+        {"nombre": "1° Medio", "nivel": "Media", "jornada": "COMPLETA"},
+        {"nombre": "2° Medio", "nivel": "Media", "jornada": "COMPLETA"},
+        {"nombre": "3° Medio", "nivel": "Media", "jornada": "COMPLETA"},
+        {"nombre": "4° Medio", "nivel": "Media", "jornada": "COMPLETA"},
+    ]
+    c_map = {}
+    cursos_objs = []
+    for c_info in cursos_data:
+        c_obj = models.Curso(**c_info)
+        db.add(c_obj)
+        db.flush()
+        c_map[c_info["nombre"]] = c_obj.id
+        cursos_objs.append(c_obj)
+
+    # Alias cortos para legibilidad
+    P_GAULE = p_map["Catalina Gaule López (cgaule@alafken.cl)"]
+    P_CARRASCO = p_map["Andrea Carrasco Muñoz (acarrasco@alafken.cl - Jefa 3°M)"]
+    P_FUENTES = p_map["Alexis Fuentes Torres (afuentes@alafken.cl - Jefe 1°M)"]
+    P_CARRILLO = p_map["Camila Carrillo Ramírez (ccarrillo@alafken.cl - Jefa 6°B)"]
+    P_RODRIGUEZ = p_map["Vicente Rodríguez Arias (vrodriguez@alafken.cl)"]
+    P_BRAVO = p_map["Erison Bravo Matamala (ebravo@alafken.cl - Jefe 4°M)"]
+    P_VERDUGO = p_map["Nicol Verdugo Retamal (nverdugo@alafken.cl - Jefa 2°M)"]
+    P_LLEVENES = p_map["Michel Llévenes Flores (mllevenes@alafken.cl)"]
+    P_ALARCON = p_map["Yarela Alarcón Castillo (yalarcon@alafken.cl)"]
+    P_LAVANDEROS = p_map["Daniel Lavanderos Fernández (dlavanderos@alafken.cl)"]
+    P_ALEGRIA = p_map["Cristian Alegría Marchant (calegria@alafken.cl)"]
+    P_HERMOSILLA = p_map["Nicolás Hermosilla (nhermosilla@alafken.cl)"]
+    P_UTRERAS = p_map["Gabriela Utreras Opazo (gutreras@alafken.cl)"]
+    P_FAUNDEZ = p_map["Robinson Faúndez Araneda (rfaundez@alafken.cl - Jefe 7°B)"]
+    P_ALBORNOZ = p_map["Daniela Albornoz Alarcón (dalbornoz@alafken.cl - Jefa 8°B)"]
+    P_PCONTRERAS = p_map["Patricia Contreras Monsalve (pcontreras@alafken.cl)"]
+    P_OPAZO = p_map["Cecilia Opazo Morales (copazo@alafken.cl)"]
+    P_SRAIN = p_map["Carla Srain Cerna (csrain@alafken.cl - Jefa 4°B)"]
+    P_ORTIZ = p_map["Ana María Ortiz (amortiz@alafken.cl - Jefa 3°B)"]
+    P_SCONTRERAS = p_map["Soledad Contreras Ruiz (scontreras@alafken.cl)"]
+    P_GACITUA = p_map["Paulina Gacitúa Moraga (pgacitua@alafken.cl - Jefa 2°B)"]
+    P_NEIRA = p_map["Daniela Neira Neira (dneira@alafken.cl - Jefa 1°B)"]
+    P_LEMUS = p_map["Educadora Romina Lemus (Educadora Kínder - Mañana)"]
+    P_DUNN = p_map["Educadora Rossie Dunn (Educadora Pre-Kínder - Tarde)"]
+
+    PIE_REYES = p_map["Susana Reyes Lagos (PIE 1°M a 4°M)"]
+    PIE_JEREZ = p_map["Nadia Jeréz Silva (PIE 7°B y 8°B)"]
+    PIE_BARRIENTOS = p_map["Valeria Barrientos Torres (vbarrientos@alafken.cl - Jefa 5°B / PIE 5° y 6°B)"]
+    PIE_PALMA = p_map["Leslie Palma Rocha (PIE 4°B)"]
+    PIE_MUNOZ = p_map["María José Muñoz (PIE 3°B)"]
+    PIE_CASTEL = p_map["Valentina Castel Romero (PIE 1°B y 2°B)"]
+    PIE_ZENTENO = p_map["Educadora Ana Karen Zenteno (PIE Parvularia)"]
+
+    # 5. Cargas Académicas exactas por curso según cursos.md
+    cargas_list = [
+        # --- PARVULARIA ---
+        # Kínder (Mañana)
+        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 6, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 5, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # Pre-Kínder (Tarde)
+        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 1° BÁSICO (30 bloques de 45m = 22h 30m -> 6 blq Lun-Jue 13:10 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": PIE_CASTEL, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": PIE_CASTEL, "asignatura": "Matemática", "bloques_totales": 6, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_PCONTRERAS, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": None, "asignatura": "Tecnología / Orientación", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 2° BÁSICO (30 bloques de 45m = 22h 30m -> 6 blq Lun-Jue 13:10 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_GACITUA, "profesor_pie_id": PIE_CASTEL, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_GACITUA, "profesor_pie_id": PIE_CASTEL, "asignatura": "Matemática", "bloques_totales": 6, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_GACITUA, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_GACITUA, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_PCONTRERAS, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_GACITUA, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_GACITUA, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Básico"], "profesor_regular_id": P_GACITUA, "profesor_pie_id": None, "asignatura": "Tecnología / Orientación", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 3° BÁSICO (38 bloques de 45m = 28h 30m -> 8 blq Lun-Jue 15:25 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_ORTIZ, "profesor_pie_id": PIE_MUNOZ, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_SRAIN, "profesor_pie_id": PIE_MUNOZ, "asignatura": "Matemática", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_SRAIN, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_SCONTRERAS, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_PCONTRERAS, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_SCONTRERAS, "profesor_pie_id": None, "asignatura": "Orientación", "bloques_totales": 1, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 1, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 4° BÁSICO (38 bloques de 45m = 28h 30m -> 8 blq Lun-Jue 15:25 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_ORTIZ, "profesor_pie_id": PIE_PALMA, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_SRAIN, "profesor_pie_id": PIE_PALMA, "asignatura": "Matemática", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_SRAIN, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_SCONTRERAS, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_PCONTRERAS, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": None, "asignatura": "Orientación", "bloques_totales": 1, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 1, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 5° BÁSICO (38 bloques de 45m = 28h 30m -> 8 blq Lun-Jue 15:25 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_FAUNDEZ, "profesor_pie_id": PIE_BARRIENTOS, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_ALBORNOZ, "profesor_pie_id": PIE_BARRIENTOS, "asignatura": "Matemática", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_CARRILLO, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_VERDUGO, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_PCONTRERAS, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": PIE_BARRIENTOS, "profesor_pie_id": None, "asignatura": "Orientación", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["5° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 6° BÁSICO (38 bloques de 45m = 28h 30m -> 8 blq Lun-Jue 15:25 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_FAUNDEZ, "profesor_pie_id": PIE_BARRIENTOS, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_ALBORNOZ, "profesor_pie_id": PIE_BARRIENTOS, "asignatura": "Matemática", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_CARRILLO, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_VERDUGO, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_PCONTRERAS, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_CARRILLO, "profesor_pie_id": None, "asignatura": "Orientación", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["6° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 7° BÁSICO (38 bloques de 45m = 28h 30m -> 8 blq Lun-Jue 15:25 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_FAUNDEZ, "profesor_pie_id": PIE_JEREZ, "asignatura": "Lengua y Literatura", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_ALARCON, "profesor_pie_id": PIE_JEREZ, "asignatura": "Matemática", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_VERDUGO, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_FAUNDEZ, "profesor_pie_id": None, "asignatura": "Orientación y Consejo de Curso", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["7° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 8° BÁSICO (38 bloques de 45m = 28h 30m -> 8 blq Lun-Jue 15:25 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_FAUNDEZ, "profesor_pie_id": PIE_JEREZ, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_ALBORNOZ, "profesor_pie_id": PIE_JEREZ, "asignatura": "Matemática", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_ALBORNOZ, "profesor_pie_id": None, "asignatura": "Orientación y Consejo de Curso", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["8° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 1° MEDIO (42 bloques de 45m = 31h 30m -> 9 blq Lun-Jue 16:10 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_REYES, "asignatura": "Lengua y Literatura", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_REYES, "asignatura": "Matemática", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_CARRILLO, "profesor_pie_id": None, "asignatura": "Ciencias Naturales: Biología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias Naturales: Química", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias Naturales: Física", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": None, "asignatura": "Orientación y Consejo de Curso", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["1° Medio"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 2° MEDIO (42 bloques de 45m = 31h 30m -> 9 blq Lun-Jue 16:10 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_REYES, "asignatura": "Lengua y Literatura", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_REYES, "asignatura": "Matemática", "bloques_totales": 7, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_CARRILLO, "profesor_pie_id": None, "asignatura": "Ciencias Naturales: Biología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias Naturales: Química", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias Naturales: Física", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_VERDUGO, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_LAVANDEROS, "profesor_pie_id": None, "asignatura": "Música", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Artes Visuales", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_VERDUGO, "profesor_pie_id": None, "asignatura": "Orientación", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 3° MEDIO (24 blq Plan Común + 18 blq Electivos = 42 bloques de 45m = 31h 30m -> 9 blq Lun-Jue 16:10 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_REYES, "asignatura": "Lenguaje y Literatura", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_REYES, "asignatura": "Matemática", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias para la Ciudadanía", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Educación Ciudadana", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Filosofía", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_HERMOSILLA, "profesor_pie_id": None, "asignatura": "Taller PAES", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Orientación y Consejo de Curso", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+
+        # --- 4° MEDIO (24 blq Plan Común + 18 blq Electivos = 42 bloques de 45m = 31h 30m -> 9 blq Lun-Jue 16:10 y 6 blq Vie 13:00) ---
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_REYES, "asignatura": "Lenguaje y Literatura", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_REYES, "asignatura": "Matemática", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_CARRILLO, "profesor_pie_id": None, "asignatura": "Ciencias para la Ciudadanía", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_VERDUGO, "profesor_pie_id": None, "asignatura": "Educación Ciudadana", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Filosofía", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_HERMOSILLA, "profesor_pie_id": None, "asignatura": "Taller PAES", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Orientación y Consejo de Curso", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+    ]
+
+    for cg in cargas_list:
+        db.add(models.CargaAcademica(**cg))
+    db.commit()
+
+    # 6. 3 Bandas Electivas de 6 Bloques Semanales (Los 7 electivos reales de 3° y 4° Medio en cursos.md)
+    c3m = next(c for c in cursos_objs if c.nombre == "3° Medio")
+    c4m = next(c for c in cursos_objs if c.nombre == "4° Medio")
+
+    banda_1 = models.BandaElectiva(
+        nombre="Banda Electivo 1 (3° y 4° Medio)",
+        bloques_semanales=6,
+        preferencia_horario="PRIMERA_HORA",
+        cursos=[c3m, c4m],
+    )
+    banda_2 = models.BandaElectiva(
+        nombre="Banda Electivo 2 (3° y 4° Medio)",
+        bloques_semanales=6,
+        preferencia_horario="LIBRE",
+        cursos=[c3m, c4m],
+    )
+    banda_3 = models.BandaElectiva(
+        nombre="Banda Electivo 3 (3° y 4° Medio)",
+        bloques_semanales=6,
+        preferencia_horario="ULTIMA_HORA",
+        cursos=[c3m, c4m],
+    )
+    db.add_all([banda_1, banda_2, banda_3])
+    db.flush()
+
+    electivos_items = [
+        # Banda Electivo 1 (6 bloques/semana)
+        {"banda_id": banda_1.id, "profesor_id": P_GAULE, "asignatura": "Participación y Argumentación"},
+        {"banda_id": banda_1.id, "profesor_id": P_CARRILLO, "asignatura": "Biología Molecular"},
+        {"banda_id": banda_1.id, "profesor_id": P_ALEGRIA, "asignatura": "Artes Visuales, Audiovisuales y Multimedia"},
+
+        # Banda Electivo 2 (6 bloques/semana)
+        {"banda_id": banda_2.id, "profesor_id": P_LLEVENES, "asignatura": "Comprensión Histórica del Presente"},
+        {"banda_id": banda_2.id, "profesor_id": P_ALARCON, "asignatura": "Pensamiento Computacional"},
+
+        # Banda Electivo 3 (6 bloques/semana)
+        {"banda_id": banda_3.id, "profesor_id": P_BRAVO, "asignatura": "Ciencias del ejercicio físico y deportivo"},
+        {"banda_id": banda_3.id, "profesor_id": P_LAVANDEROS, "asignatura": "Interpretación Musical"},
+    ]
+    for item in electivos_items:
+        db.add(models.BandaElectivaItem(**item))
+    db.commit()
+
+    # 7. Equipos de Trabajo Colaborativo (Decreto 170) con los docentes reales
+    profs_parv = db.query(models.Profesor).filter(models.Profesor.id.in_([P_LEMUS, P_DUNN, PIE_ZENTENO])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo Parvularia & PIE", bloques_semanales=2, profesores=profs_parv))
+
+    profs_b1 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_NEIRA, P_GACITUA, PIE_CASTEL])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 1° y 2° Básico & PIE", bloques_semanales=2, profesores=profs_b1))
+
+    profs_b2 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_ORTIZ, P_SRAIN, PIE_MUNOZ, PIE_PALMA])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 3° y 4° Básico & PIE", bloques_semanales=2, profesores=profs_b2))
+
+    profs_b3 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_FAUNDEZ, P_ALBORNOZ, P_ALARCON, PIE_BARRIENTOS, PIE_JEREZ])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 2° Ciclo Básica (5° a 8°) & PIE", bloques_semanales=2, profesores=profs_b3))
+
+    profs_media = db.query(models.Profesor).filter(models.Profesor.id.in_([P_GAULE, P_FUENTES, P_CARRASCO, P_CARRILLO, P_RODRIGUEZ, P_LLEVENES, PIE_REYES])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo Educación Media & PIE", bloques_semanales=2, profesores=profs_media))
+
+    db.commit()
+
+    # 8. Configurar el Desglose en Horas y Minutos de cada docente y auto-rellenar su saldo no lectivo
+    todos_profs = (
+        db.query(models.Profesor)
+        .options(
+            joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.Profesor.cargas_pie),
+            joinedload(models.Profesor.grupos_colaborativos),
+        )
+        .all()
+    )
+    for pr in todos_profs:
+        if "Nadia Jeréz" in pr.nombre:
+            pr.horas_contrato = 40
+            pr.minutos_lectivos_manual = 22 * 60  # 22h cronológicas (~29 blq) + 18h no lectivas = 40h 00m
+            pr.minutos_ley_20903 = 4 * 60         # 4 horas
+            pr.minutos_coordinacion = 2 * 60      # 2 horas
+            pr.minutos_reunion_pie = 65           # 1 hora 05 minutos
+            pr.minutos_trabajo_pedagogico = 155   # 2 horas 35 minutos
+            pr.minutos_colaborativo_pie = 330     # 5 horas 30 minutos
+            pr.minutos_recreo = 170               # 2 horas 50 minutos
+        else:
+            auto_rellenar_horas_profesor(pr, db)
+    db.commit()
+
+    return {
+        "message": "Base de datos actualizada con todos los profesores, asignaturas, jefaturas, PIE y electivos reales de cursos.md (Colegio A-Lafken).",
+        "profesores_creados": len(profesores_data),
+        "cursos_creados": len(cursos_data),
+        "cargas_creadas": len(cargas_list),
+        "bandas_creadas": 3,
+        "grupos_colaborativos_creados": 5,
+    }
+
+
+@app.get("/stats", response_model=schemas.ResumenEstadisticas, tags=["Utilidades"])
+def obtener_estadisticas(db: Session = Depends(get_db)):
+    """Métricas agregadas del colegio para el Dashboard."""
+    profs = db.query(models.Profesor).all()
+    cursos = db.query(models.Curso).all()
+    cargas = db.query(models.CargaAcademica).all()
+    bandas = db.query(models.BandaElectiva).all()
+    grupos = db.query(models.GrupoColaborativo).all()
+    horarios_count = db.query(models.HorarioGenerado).count()
+
+    total_demandados = sum((c.bloques_totales or c.bloques_requeridos or 0) for c in cargas)
+    total_demandados += sum((b.bloques_semanales or 0) for b in bandas)
+    cargas_pie_count = sum(1 for c in cargas if (c.requiere_pie or c.bloques_co_docencia > 0))
+
+    return {
+        "total_profesores": len(profs),
+        "profesores_regulares": sum(1 for p in profs if p.tipo == "Regular"),
+        "profesores_pie": sum(1 for p in profs if p.tipo == "PIE"),
+        "total_cursos": len(cursos),
+        "cursos_parvularia": sum(1 for c in cursos if c.nivel == "Parvularia"),
+        "cursos_basica": sum(1 for c in cursos if c.nivel == "Basica"),
+        "cursos_media": sum(1 for c in cursos if c.nivel == "Media"),
+        "cursos_epja": sum(1 for c in cursos if c.nivel == "EPJA"),
+        "total_materias": db.query(models.Materia).count(),
+        "total_cargas": len(cargas),
+        "cargas_pie": cargas_pie_count,
+        "total_bandas_electivas": len(bandas),
+        "total_grupos_colaborativos": len(grupos),
+        "total_bloques_demandados": total_demandados,
+        "total_bloques_programados": horarios_count,
+    }
+
+
+@app.delete("/limpiar-todo", tags=["Utilidades"])
+def limpiar_toda_la_base_de_datos(db: Session = Depends(get_db)):
+    db.query(models.HorarioGenerado).delete()
+    db.execute(models.banda_electiva_cursos.delete())
+    db.execute(models.grupo_colaborativo_profesores.delete())
+    db.query(models.BandaElectivaItem).delete()
+    db.query(models.BandaElectiva).delete()
+    db.query(models.GrupoColaborativo).delete()
+    db.query(models.CargaAcademica).delete()
+    db.query(models.Curso).delete()
+    db.query(models.Profesor).delete()
+    db.query(models.Materia).delete()
+    db.commit()
+    return {"message": "Toda la base de datos ha sido limpiada exitosamente."}
