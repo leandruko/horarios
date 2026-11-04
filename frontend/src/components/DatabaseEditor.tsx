@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import toast from 'react-hot-toast';
 import {
   Profesor,
   Curso,
@@ -54,7 +55,6 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
 
   const [cargando, setCargando] = useState<boolean>(false);
   const [guardandoId, setGuardandoId] = useState<string | null>(null);
-  const [mensaje, setMensaje] = useState<{ tipo: 'ok' | 'err'; texto: string } | null>(null);
 
   // Datos crudos editables en estado local
   const [profesores, setProfesores] = useState<Profesor[]>([]);
@@ -65,8 +65,11 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
   const [grupos, setGrupos] = useState<GrupoColaborativo[]>([]);
 
   const mostrarAviso = (tipo: 'ok' | 'err', texto: string) => {
-    setMensaje({ tipo, texto });
-    setTimeout(() => setMensaje(null), 3500);
+    if (tipo === 'ok') {
+      toast.success(texto);
+    } else {
+      toast.error(texto);
+    }
   };
 
   const cargarDatos = useCallback(async () => {
@@ -485,22 +488,6 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
           )}
         </div>
       </div>
-
-      {/* Notificación flotante */}
-      {mensaje && (
-        <div
-          className={`p-3 rounded-xl text-xs font-bold border flex items-center justify-between ${
-            mensaje.tipo === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
-        >
-          <span>{mensaje.tipo === 'ok' ? '✓ ' : '⚠️ '}{mensaje.texto}</span>
-          <button onClick={() => setMensaje(null)} className="underline ml-4">
-            Cerrar
-          </button>
-        </div>
-      )}
 
       {/* Pestañas de Tablas + Barra de Filtros y Ordenamiento */}
       <div className="bg-white rounded-2xl border border-slate-200 p-3 shadow-xs space-y-3">

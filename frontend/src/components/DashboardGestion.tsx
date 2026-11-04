@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import toast from 'react-hot-toast';
 import {
   Profesor,
   Curso,
@@ -45,6 +46,16 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   // Estados de carga y alertas
   const [cargandoDatos, setCargandoDatos] = useState<boolean>(false);
   const [alerta, setAlerta] = useState<{ tipo: 'exito' | 'error'; mensaje: string } | null>(null);
+
+  // Disparar notificación con react-hot-toast cada vez que se genera una alerta
+  useEffect(() => {
+    if (!alerta) return;
+    if (alerta.tipo === 'exito') {
+      toast.success(alerta.mensaje);
+    } else {
+      toast.error(alerta.mensaje);
+    }
+  }, [alerta]);
 
   // --- FORMULARIOS ---
   // 1. Materia
@@ -664,27 +675,6 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
 
   return (
     <div className="w-full max-w-7xl mx-auto p-4 md:p-6 space-y-6">
-      {/* Alerta flotante */}
-      {alerta && (
-        <div
-          className={`p-4 rounded-xl shadow-lg border flex items-center justify-between transition-all ${alerta.tipo === 'exito'
-              ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-              : 'bg-rose-50 text-rose-900 border-rose-300'
-            }`}
-        >
-          <div className="flex items-center gap-2 font-medium text-sm">
-            <span>{alerta.tipo === 'exito' ? '✅' : '⚠️'}</span>
-            <span>{alerta.mensaje}</span>
-          </div>
-          <button
-            onClick={() => setAlerta(null)}
-            className="text-xs font-bold text-slate-500 hover:text-slate-800"
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
       {/* Banner Superior & Métricas */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">

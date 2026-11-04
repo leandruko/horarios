@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
+import toast, { Toaster } from 'react-hot-toast';
 import HorarioGrid from '../components/HorarioGrid';
 import DashboardGestion from '../components/DashboardGestion';
 import DatabaseEditor from '../components/DatabaseEditor';
@@ -14,21 +15,17 @@ export default function Home() {
 
   const [data, setData] = useState<GenerarHorarioResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   // Cargar horario actual al inicio
   const fetchHorarios = useCallback(async () => {
     try {
       setLoading(true);
-      setError(null);
       const res = await fetch(`${API_BASE}/horarios`);
       if (!res.ok) {
         throw new Error(`Error en el servidor: ${res.statusText}`);
       }
       const json: GenerarHorarioResponse = await res.json();
       setData(json);
-      // Si ya hay horarios generados, podemos mostrar la grilla por defecto si se desea
     } catch (err: any) {
       console.warn('Backend aún no disponible o sin horario generado:', err.message);
     } finally {
@@ -40,40 +37,11 @@ export default function Home() {
     fetchHorarios();
   }, [fetchHorarios]);
 
-  // Ejecutar el motor de optimización OR-Tools
-  const handleGenerarHorario = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      setInfoMessage(null);
-
-      const res = await fetch(`${API_BASE}/generar-horario`, {
-        method: 'POST',
-      });
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.detail || 'Error al ejecutar el solver de horarios.');
-      }
-
-      const json: GenerarHorarioResponse = await res.json();
-      setData(json);
-      setInfoMessage('¡Horario generado exitosamente por Google OR-Tools CP-SAT sin topes de aula ni profesor!');
-      // Cambiar a la vista de horario para apreciar el resultado
-      setVista('horario');
-    } catch (err: any) {
-      setError(err.message || 'Error al conectar con la API de optimización.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   // Corregir conflictos automáticamente y generar horario
   const handleAutoAjustarYGenerar = async () => {
+    const toastId = toast.loading('Ajustando topes automáticamente y regenerando horario...');
     try {
       setLoading(true);
-      setError(null);
-      setInfoMessage(null);
 
       const res = await fetch(`${API_BASE}/auto-ajustar-conflictos`, {
         method: 'POST',
@@ -86,10 +54,86 @@ export default function Home() {
 
       const json = await res.json();
       setData(json);
-      setInfoMessage(json.message || '¡Conflictos corregidos y horario generado exitosamente!');
+      toast.success(json.message || '¡Conflictos corregidos y horario generado con éxito!', {
+        id: toastId,
+        duration: 5500,
+      });
       setVista('horario');
     } catch (err: any) {
-      setError(err.message || 'Error al auto-ajustar conflictos.');
+      const msg = err.message || 'Error al auto-ajustar conflictos.';
+      toast.error(msg, { id: toastId, duration: 6000 });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Ejecutar el motor de optimización OR-Tools
+  const handleGenerarHorario = async () => {
+    const toastId = toast.loading('Calculando combinación óptima de horarios con Google OR-Tools...');
+    try {
+      setLoading(true);
+
+      const res = await fetch(`${API_BASE}/generar-horario`, {
+        method: 'POST',
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.detail || 'Error al ejecutar el solver de horarios.');
+      }
+
+      const json: GenerarHorarioResponse = await res.json();
+      setData(json);
+      const exitoMsg = `¡Horario generado exitosamente (${json.total_bloques_programados} bloques programados)!`;
+      toast.success(exitoMsg, { id: toastId, duration: 4500 });
+      setVista('horario');
+    } catch (err: any) {
+      const msg = err.message || 'Error al conectar con la API de optimización.';
+      toast.dismiss(toastId);
+      toast.custom(
+        (t) => (
+          <div
+            className={`${
+              t.visible ? 'animate-enter' : 'animate-leave'
+            } max-w-lg w-full bg-rose-950 text-rose-50 border border-rose-600 rounded-2xl shadow-2xl p-4 pointer-events-auto flex flex-col gap-3`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <span className="font-extrabold text-xs uppercase tracking-wider text-rose-300 block">
+                  ⚠️ Diagnóstico de Conflictos en el Horario
+                </span>
+                <div className="whitespace-pre-line text-xs leading-relaxed text-rose-100 max-h-56 overflow-y-auto pr-1">
+                  {msg}
+                </div>
+              </div>
+              <button
+                onClick={() => toast.dismiss(t.id)}
+                className="text-rose-300 hover:text-white font-bold text-xs px-1.5 py-0.5 rounded cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-rose-800/80">
+              <button
+                onClick={() => {
+                  toast.dismiss(t.id);
+                  handleAutoAjustarYGenerar();
+                }}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow transition-all cursor-pointer"
+              >
+                🔧 Corregir Conflictos Automáticamente y Generar
+              </button>
+              <button
+                onClick={() => toast.dismiss(t.id)}
+                className="text-[11px] text-rose-300 hover:text-white font-semibold cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        ),
+        { duration: 15000 }
+      );
     } finally {
       setLoading(false);
     }
@@ -97,10 +141,9 @@ export default function Home() {
 
   // Cargar datos demo en la base de datos
   const handleSeedDemo = async () => {
+    const toastId = toast.loading('Cargando datos del Colegio Demo A-Lafken...');
     try {
       setLoading(true);
-      setError(null);
-      setInfoMessage(null);
 
       const res = await fetch(`${API_BASE}/seed-demo-data`, {
         method: 'POST',
@@ -111,9 +154,8 @@ export default function Home() {
       }
 
       const seedResult = await res.json();
-      setInfoMessage(
-        `Datos de prueba cargados: ${seedResult.profesores_creados} profesores, ${seedResult.cursos_creados} cursos y ${seedResult.cargas_creadas} cargas con co-docencia PIE.`
-      );
+      const resumenMsg = `Datos cargados: ${seedResult.profesores_creados} profesores, ${seedResult.cursos_creados} cursos y ${seedResult.cargas_creadas} cargas.`;
+      toast.success(resumenMsg, { id: toastId, duration: 4500 });
 
       // Inmediatamente generar horario para que todo esté listo
       const resGen = await fetch(`${API_BASE}/generar-horario`, { method: 'POST' });
@@ -122,7 +164,8 @@ export default function Home() {
         setData(jsonGen);
       }
     } catch (err: any) {
-      setError(err.message || 'Error al comunicarse con el backend.');
+      const msg = err.message || 'Error al comunicarse con el backend.';
+      toast.error(msg, { id: toastId, duration: 4500 });
     } finally {
       setLoading(false);
     }
@@ -130,6 +173,54 @@ export default function Home() {
 
   return (
     <main className="min-h-screen bg-slate-100/70 pb-16">
+      {/* Proveedor Global de Notificaciones React Hot Toast */}
+      <Toaster
+        position="top-right"
+        gutter={10}
+        toastOptions={{
+          duration: 4000,
+          style: {
+            background: '#0f172a',
+            color: '#f8fafc',
+            borderRadius: '14px',
+            padding: '12px 16px',
+            fontSize: '13px',
+            fontWeight: 600,
+            boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.25), 0 8px 10px -6px rgba(15, 23, 42, 0.15)',
+            border: '1px solid #334155',
+            maxWidth: '430px',
+          },
+          success: {
+            iconTheme: {
+              primary: '#10b981',
+              secondary: '#ecfdf5',
+            },
+            style: {
+              background: '#064e3b',
+              color: '#ecfdf5',
+              border: '1px solid #059669',
+            },
+          },
+          error: {
+            iconTheme: {
+              primary: '#f43f5e',
+              secondary: '#fff1f2',
+            },
+            style: {
+              background: '#881337',
+              color: '#fff1f2',
+              border: '1px solid #e11d48',
+            },
+          },
+          loading: {
+            style: {
+              background: '#1e1b4b',
+              color: '#e0e7ff',
+              border: '1px solid #4f46e5',
+            },
+          },
+        }}
+      />
       {/* Barra de Navegación Superior */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
@@ -203,55 +294,6 @@ export default function Home() {
           </div>
         </div>
       </header>
-
-      {/* Alertas Globales */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4 space-y-3">
-        {error && (
-          <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-sm flex flex-col gap-3 shadow-xs">
-            <div className="flex items-start justify-between gap-4">
-              <div className="space-y-1">
-                <span className="font-bold block text-rose-900">⚠️ Atención — Diagnóstico de Conflictos en el Horario:</span>
-                <div className="whitespace-pre-line text-xs sm:text-sm leading-relaxed text-rose-800">
-                  {error}
-                </div>
-              </div>
-              <button
-                onClick={() => setError(null)}
-                className="text-rose-500 hover:text-rose-700 font-semibold text-xs shrink-0"
-              >
-                Cerrar
-              </button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-rose-200/70">
-              <button
-                onClick={handleAutoAjustarYGenerar}
-                disabled={loading}
-                className="px-3.5 py-1.5 bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white font-bold text-xs rounded-lg shadow-xs transition-all cursor-pointer"
-              >
-                {loading ? 'Ajustando y Generando...' : '🔧 Corregir Conflictos Automáticamente y Generar Horario'}
-              </button>
-              <span className="text-[11px] text-rose-700">
-                Ajusta automáticamente los cursos o asignaturas que exceden el límite de bloques de su jornada y vuelve a generar el horario.
-              </span>
-            </div>
-          </div>
-        )}
-
-        {infoMessage && (
-          <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-sm flex items-start justify-between gap-4 shadow-xs">
-            <div className="flex items-start gap-2">
-              <span className="font-bold">✓</span>
-              <span className="whitespace-pre-line text-xs sm:text-sm leading-relaxed">{infoMessage}</span>
-            </div>
-            <button
-              onClick={() => setInfoMessage(null)}
-              className="text-emerald-500 hover:text-emerald-700 font-semibold text-xs shrink-0"
-            >
-              Cerrar
-            </button>
-          </div>
-        )}
-      </div>
 
       {/* Vistas */}
       <div className="mt-2">

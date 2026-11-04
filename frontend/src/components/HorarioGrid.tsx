@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
+import toast from 'react-hot-toast';
 import {
   HorarioItemDetallado,
   GenerarHorarioResponse,
@@ -208,9 +209,10 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   const abrirDocumentoImpresion = (tituloDoc: string, paginasHtml: string[]) => {
     const win = window.open('', '_blank', 'width=1200,height=850');
     if (!win) {
-      alert('Por favor permite las ventanas emergentes en tu navegador para abrir la vista de impresión.');
+      toast.error('Por favor permite las ventanas emergentes en tu navegador para abrir la vista de impresión.');
       return;
     }
+    toast.success(`Preparando impresión: ${tituloDoc}`);
 
     const htmlCompleto = `<!DOCTYPE html>
 <html lang="es">
