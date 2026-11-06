@@ -25,7 +25,7 @@ interface DashboardGestionProps {
 }
 
 export const DashboardGestion: React.FC<DashboardGestionProps> = ({
-  apiBaseUrl = 'http://localhost:8000',
+  apiBaseUrl = '/api-backend',
   onGenerarHorarioYVer,
   onSeedDemo,
   isLoading = false,
@@ -72,6 +72,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   const [nuevoProfTipo, setNuevoProfTipo] = useState<TipoProfesor>('Regular');
   const [nuevoProfJornada, setNuevoProfJornada] = useState<'COMPLETA' | 'MAÑANA' | 'TARDE' | 'VESPERTINA'>('COMPLETA');
   const [nuevoProfBloquesNoDisp, setNuevoProfBloquesNoDisp] = useState<string>('');
+  const [nuevoProfBeneficioEpja, setNuevoProfBeneficioEpja] = useState<boolean>(true);
   const [nuevoProfHoras, setNuevoProfHoras] = useState<number>(38);
   const [nuevoProfLey, setNuevoProfLey] = useState<number>(4);
   const [nuevoProfCoord, setNuevoProfCoord] = useState<number>(2);
@@ -85,6 +86,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
     tipo: TipoProfesor;
     jornada_laboral: 'COMPLETA' | 'MAÑANA' | 'TARDE' | 'VESPERTINA';
     bloques_no_disponibles: string;
+    beneficio_epja_ingreso_tardio: boolean;
     horas_contrato: number;
     minutos_lectivos_manual: number | null;
     minutos_ley_20903: number;
@@ -312,6 +314,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           tipo: nuevoProfTipo,
           jornada_laboral: nuevoProfJornada,
           bloques_no_disponibles: nuevoProfBloquesNoDisp.trim() || null,
+          beneficio_epja_ingreso_tardio: nuevoProfBeneficioEpja,
           horas_contrato: Number(nuevoProfHoras),
           horas_ley_20903: Number(nuevoProfLey),
           horas_coordinacion: Number(nuevoProfCoord),
@@ -336,6 +339,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       tipo: p.tipo,
       jornada_laboral: (p.jornada_laboral as any) || 'COMPLETA',
       bloques_no_disponibles: p.bloques_no_disponibles || '',
+      beneficio_epja_ingreso_tardio: p.beneficio_epja_ingreso_tardio !== false,
       horas_contrato: p.horas_contrato ?? 38,
       minutos_lectivos_manual: p.minutos_lectivos_manual ?? null,
       minutos_ley_20903: p.minutos_ley_20903 ?? (p.horas_ley_20903 || 0) * MINUTOS_POR_BLOQUE,
@@ -362,6 +366,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           tipo: editProfForm.tipo,
           jornada_laboral: editProfForm.jornada_laboral,
           bloques_no_disponibles: editProfForm.bloques_no_disponibles.trim() || null,
+          beneficio_epja_ingreso_tardio: editProfForm.beneficio_epja_ingreso_tardio,
           horas_contrato: Number(editProfForm.horas_contrato),
           horas_ley_20903: Math.max(0, Math.min(6, Math.round(editProfForm.minutos_ley_20903 / MINUTOS_POR_BLOQUE))),
           horas_coordinacion: Math.max(0, Math.min(3, Math.round(editProfForm.minutos_coordinacion / MINUTOS_POR_BLOQUE))),
@@ -1673,6 +1678,23 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 </span>
               </div>
 
+              <div className="pt-1">
+                <label className="flex items-start gap-2.5 cursor-pointer bg-amber-50/80 border border-amber-200/90 p-2.5 rounded-xl text-xs font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={nuevoProfBeneficioEpja}
+                    onChange={(e) => setNuevoProfBeneficioEpja(e.target.checked)}
+                    className="mt-0.5 rounded text-amber-600 focus:ring-amber-500"
+                  />
+                  <div>
+                    <span className="block font-bold text-amber-950">✨ Beneficio Entrada Tardía EPJA</span>
+                    <span className="text-[11px] text-slate-600 font-normal leading-tight block mt-0.5">
+                      Evita programar clases a primera hora (08:00 AM) y prioriza ubicar sus electivos/talleres en la tarde para evitar esperas no pagadas antes del turno vespertino.
+                    </span>
+                  </div>
+                </label>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Horas Totales de Contrato (Semanal)
@@ -1959,6 +1981,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 <option value="TARDE">🌇 Tarde</option>
                                 <option value="VESPERTINA">🌙 Vespertina</option>
                               </select>
+                              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-950 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editProfForm.beneficio_epja_ingreso_tardio}
+                                  onChange={(e) =>
+                                    setEditProfForm({ ...editProfForm, beneficio_epja_ingreso_tardio: e.target.checked })
+                                  }
+                                  className="rounded text-amber-600 focus:ring-amber-500"
+                                />
+                                <span>✨ Beneficio Entrada Tardía EPJA</span>
+                              </label>
                             </div>
                           </div>
                         ) : (
@@ -1986,6 +2019,11 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                       ? '🌙 Vespertina'
                                       : '☀️ Completa'}
                               </span>
+                              {p.beneficio_epja_ingreso_tardio !== false && (
+                                <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                  ✨ Entrada Tardía
+                                </span>
+                              )}
                             </div>
                             {p.bloques_no_disponibles && (
                               <div

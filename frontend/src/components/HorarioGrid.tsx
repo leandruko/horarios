@@ -15,6 +15,7 @@ interface HorarioGridProps {
   onGenerarHorario?: () => void;
   onSeedDemo?: () => void;
   apiBaseUrl?: string;
+  onVerAuditoriaVentanas?: () => void;
 }
 
 const DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -44,7 +45,8 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   isLoading = false,
   onGenerarHorario,
   onSeedDemo,
-  apiBaseUrl = 'http://localhost:8000',
+  apiBaseUrl = '/api-backend',
+  onVerAuditoriaVentanas,
 }) => {
   // Filtros
   const [nivelFiltro, setNivelFiltro] = useState<string>('todos');
@@ -582,9 +584,12 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       paginas.push(`
         <div class="${claseSalto}">
           <div class="header-box">
-            <div>
-              <h1 class="header-title">🏫 HORARIO DE CLASES — CURSO: ${cursoInfo.nombre.toUpperCase()}</h1>
-              <div class="header-sub">Colegio A-Lafken • Nivel: ${cursoInfo.nivel} • ${infoSalida}</div>
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <img src="/Logo.png" alt="Logo Colegio" style="height: 48px; width: 48px; object-fit: contain; border-radius: 6px;" onerror="this.src='/logo.jpg'; this.onerror=null;" />
+              <div>
+                <h1 class="header-title">🏫 HORARIO DE CLASES — CURSO: ${cursoInfo.nombre.toUpperCase()}</h1>
+                <div class="header-sub">Colegio A-Lafken • Nivel: ${cursoInfo.nivel} • ${infoSalida}</div>
+              </div>
             </div>
             <div class="badge-meta">
               Total Bloques: ${itemsCurso.filter((x) => x.tipo_actividad !== 'ELECTIVO').length + (itemsCurso.some((x) => x.tipo_actividad === 'ELECTIVO') ? 6 : 0)} blq/sem
@@ -776,12 +781,15 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       paginas.push(`
         <div class="${claseSalto}">
           <div class="header-box">
-            <div>
-              <h1 class="header-title">👤 HORARIO DOCENTE — ${nombreProf.toUpperCase()}</h1>
-              <div class="header-sub">
-                Colegio A-Lafken • ${esPie ? 'Educador(a) Diferencial PIE' : 'Docente de Aula Regular'} • Jornada: ${
-        profFull?.jornada_laboral || 'COMPLETA'
-      }
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <img src="/Logo.png" alt="Logo Colegio" style="height: 48px; width: 48px; object-fit: contain; border-radius: 6px;" onerror="this.src='/logo.jpg'; this.onerror=null;" />
+              <div>
+                <h1 class="header-title">👤 HORARIO DOCENTE — ${nombreProf.toUpperCase()}</h1>
+                <div class="header-sub">
+                  Colegio A-Lafken • ${esPie ? 'Educador(a) Diferencial PIE' : 'Docente de Aula Regular'} • Jornada: ${
+          profFull?.jornada_laboral || 'COMPLETA'
+        }
+                </div>
               </div>
             </div>
             <div class="badge-meta">
@@ -1077,6 +1085,16 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <span>🖨️</span>
               <span>{mostrarModalImpresion ? 'Cerrar Selector de Impresión' : 'Elegir Horario para Imprimir (Curso / Profe)'}</span>
             </button>
+            {onVerAuditoriaVentanas && (
+              <button
+                onClick={onVerAuditoriaVentanas}
+                disabled={!data?.horarios || data.horarios.length === 0}
+                className="flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
+              >
+                <span>🧘</span>
+                <span>Auditoría de Ventanas & Confort</span>
+              </button>
+            )}
             {onSeedDemo && (
               <button
                 onClick={onSeedDemo}
@@ -1168,13 +1186,19 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {modoImpresion === 'curso' ? (
                   <>
+                    <button
+                      onClick={() => setCursosSeleccionadosImp(cursosDisponibles.map((c) => c.id))}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 cursor-pointer"
+                    >
+                      Marcar Todos ({cursosDisponibles.length})
+                    </button>
                     {cursosSeleccionadosImp.length > 0 && (
                       <button
                         onClick={() => setCursosSeleccionadosImp([])}
-                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
                       >
                         Limpiar selección
                       </button>
@@ -1184,15 +1208,28 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                       disabled={cursosSeleccionadosImp.length === 0}
                       className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
                     >
-                      🖨️ Imprimir Cursos Marcados ({cursosSeleccionadosImp.length})
+                      🖨️ Imprimir Marcados ({cursosSeleccionadosImp.length})
+                    </button>
+                    <button
+                      onClick={() => handleImprimirCursos(cursosDisponibles.map((c) => c.id))}
+                      disabled={cursosDisponibles.length === 0}
+                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
+                    >
+                      ⚡ Imprimir TODOS los Cursos ({cursosDisponibles.length})
                     </button>
                   </>
                 ) : (
                   <>
+                    <button
+                      onClick={() => setProfesoresSeleccionadosImp(profesoresDisponibles.map((p) => p.id))}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 cursor-pointer"
+                    >
+                      Marcar Todos ({profesoresDisponibles.length})
+                    </button>
                     {profesoresSeleccionadosImp.length > 0 && (
                       <button
                         onClick={() => setProfesoresSeleccionadosImp([])}
-                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
                       >
                         Limpiar selección
                       </button>
@@ -1202,7 +1239,14 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                       disabled={profesoresSeleccionadosImp.length === 0}
                       className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
                     >
-                      🖨️ Imprimir Profesores Marcados ({profesoresSeleccionadosImp.length})
+                      🖨️ Imprimir Marcados ({profesoresSeleccionadosImp.length})
+                    </button>
+                    <button
+                      onClick={() => handleImprimirProfesores(profesoresDisponibles.map((p) => p.id))}
+                      disabled={profesoresDisponibles.length === 0}
+                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
+                    >
+                      ⚡ Imprimir TODOS los Profesores ({profesoresDisponibles.length})
                     </button>
                   </>
                 )}

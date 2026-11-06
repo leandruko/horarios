@@ -55,6 +55,8 @@ def ejecutar_migraciones():
                     conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_colaborativo_pie INTEGER DEFAULT 0"))
                 if "minutos_recreo" not in cols_prof:
                     conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_recreo INTEGER DEFAULT 170"))
+                if "beneficio_epja_ingreso_tardio" not in cols_prof:
+                    conn.execute(text("ALTER TABLE profesores ADD COLUMN beneficio_epja_ingreso_tardio BOOLEAN DEFAULT 1"))
         except Exception as e:
             print("Migracion profesores advertencia:", e)
 

@@ -297,6 +297,7 @@ def crear_profesor(profesor: schemas.ProfesorCreate, db: Session = Depends(get_d
         minutos_recreo=profesor.minutos_recreo if profesor.minutos_recreo is not None else 170,
         jornada_laboral=profesor.jornada_laboral or "COMPLETA",
         bloques_no_disponibles=profesor.bloques_no_disponibles,
+        beneficio_epja_ingreso_tardio=profesor.beneficio_epja_ingreso_tardio if profesor.beneficio_epja_ingreso_tardio is not None else True,
     )
     db.add(db_profesor)
     db.commit()
@@ -370,6 +371,11 @@ def actualizar_profesor(
 
     prof.jornada_laboral = profesor_in.jornada_laboral or "COMPLETA"
     prof.bloques_no_disponibles = profesor_in.bloques_no_disponibles
+    prof.beneficio_epja_ingreso_tardio = (
+        profesor_in.beneficio_epja_ingreso_tardio
+        if profesor_in.beneficio_epja_ingreso_tardio is not None
+        else True
+    )
     db.commit()
     db.refresh(prof)
     return enriquecer_profesor(prof, db)

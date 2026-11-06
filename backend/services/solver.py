@@ -510,7 +510,10 @@ class TimetableSolverService:
                 (bnd.bloques_semanales or 0) for bnd in bandas_del_curso
             )
             num_dias = len(self.dias)
-            min_diario_base = max(1, (total_bloques_curso // num_dias) - 1) if total_bloques_curso > 0 else 0
+            if total_bloques_curso >= num_dias:
+                min_diario_base = max(0, (total_bloques_curso // num_dias) - 1)
+            else:
+                min_diario_base = 0
             max_diario_base = ((total_bloques_curso + num_dias - 1) // num_dias) + 1
 
             for d in self.dias:
@@ -602,7 +605,8 @@ class TimetableSolverService:
                             bloque_bloqueado = True
                             break
 
-                    # Restricción general por jornada laboral del profesor
+                    # Restricción general por jornada laboral del profesor y beneficio EPJA
+                    tiene_beneficio_epja = getattr(p, "beneficio_epja_ingreso_tardio", True)
                     if not es_docente_epja and b in self.bloques_epja:
                         bloque_bloqueado = True
                     elif jornada_prof == "VESPERTINA" and b in BLOQUES_MANANA:
@@ -647,6 +651,16 @@ class TimetableSolverService:
         recompensas = []
         penalizaciones = []
 
+        # Identificar profesores de EPJA con beneficio de entrada tardía activo
+        profs_epja_beneficio_ids = {
+            p.id for p in profesores
+            if (getattr(p, "jornada_laboral", "") == "VESPERTINA" or any(
+                c.curso and c.curso.nivel == "EPJA"
+                for c in cargas
+                if c.profesor_regular_id == p.id or c.profesor_pie_id == p.id
+            )) and getattr(p, "beneficio_epja_ingreso_tardio", True)
+        }
+
         # 1. Ubicación preferida y bloques dobles consecutivos para Bandas Electivas
         pares_consecutivos = [
             ("Bloque 1 (08:00 - 08:45)", "Bloque 2 (08:45 - 09:30)"),
@@ -656,13 +670,21 @@ class TimetableSolverService:
             ("Bloque 8 (14:40 - 15:25)", "Bloque 9 (15:25 - 16:10)"),
         ]
         for bnd in bandas_electivas:
+            banda_tiene_prof_epja = any(it.profesor_id in profs_epja_beneficio_ids for it in bnd.items)
+
             for d in self.dias:
                 for b in self.bloques_diurnos:
                     var = Z_banda[(bnd.id, d, b)]
                     es_primera_hora = ("Bloque 1" in b or "Bloque 2" in b)
                     es_ultima_hora = ("Bloque 7" in b or "Bloque 8" in b or "Bloque 9" in b)
 
-                    if bnd.preferencia_horario == "PRIMERA_HORA":
+                    if banda_tiene_prof_epja:
+                        # Si la banda incluye a un docente EPJA, ubicarla en la tarde para conectarla con el turno nocturno
+                        if es_ultima_hora:
+                            recompensas.append(var * 30)
+                        elif es_primera_hora:
+                            penalizaciones.append(var * 60)
+                    elif bnd.preferencia_horario == "PRIMERA_HORA":
                         if es_primera_hora:
                             recompensas.append(var * 10)  # Fuerte incentivo para 08:00 a 09:30
                         else:
@@ -679,6 +701,46 @@ class TimetableSolverService:
                         par_var = model.NewBoolVar(f"par_bnd{bnd.id}_{d}_{idx_par}")
                         model.AddBoolAnd([Z_banda[(bnd.id, d, b1)], Z_banda[(bnd.id, d, b2)]]).OnlyEnforceIf(par_var)
                         recompensas.append(par_var * 12)
+
+        # 1.1 Incentivar que las clases diurnas (talleres PAES, electivos, regulares) de docentes EPJA vayan en la TARDE
+        for p_id in profs_epja_beneficio_ids:
+            for d in self.dias:
+                for b in self.bloques_diurnos:
+                    vars_p_b = []
+                    for c in cargas:
+                        if c.profesor_regular_id == p_id:
+                            if (c.id, d, b) in X_reg:
+                                vars_p_b.append(X_reg[(c.id, d, b)])
+                            if (c.id, d, b) in X_co:
+                                vars_p_b.append(X_co[(c.id, d, b)])
+                        if c.profesor_pie_id == p_id:
+                            if (c.id, d, b) in X_co:
+                                vars_p_b.append(X_co[(c.id, d, b)])
+                            if (c.id, d, b) in X_ar:
+                                vars_p_b.append(X_ar[(c.id, d, b)])
+
+                    for bnd in bandas_electivas:
+                        if any(it.profesor_id == p_id for it in bnd.items):
+                            if (bnd.id, d, b) in Z_banda:
+                                vars_p_b.append(Z_banda[(bnd.id, d, b)])
+
+                    for grp in grupos_colab:
+                        if any(prof.id == p_id for prof in grp.profesores):
+                            if (grp.id, d, b) in Y_colab_grupo:
+                                vars_p_b.append(Y_colab_grupo[(grp.id, d, b)])
+
+                    if vars_p_b:
+                        suma_act = sum(vars_p_b)
+                        es_primera_hora = any(b.startswith(pb) for pb in ("Bloque 1", "Bloque 2"))
+                        es_media_manana = any(b.startswith(mb) for mb in ("Bloque 3", "Bloque 4"))
+                        es_tarde = any(b.startswith(tb) for tb in ("Bloque 7", "Bloque 8", "Bloque 9", "Bloque 10"))
+
+                        if es_primera_hora:
+                            penalizaciones.append(suma_act * 150)  # Evitar 08:00 a 09:30 para otorgar ingreso tardío
+                        elif es_media_manana:
+                            penalizaciones.append(suma_act * 40)   # Desincentivar 09:50 a 11:20
+                        elif es_tarde:
+                            recompensas.append(suma_act * 80)     # Fuerte incentivo para ubicar talleres/electivos en la tarde empalmando con EPJA
 
         # 2. Preferir que los Grupos Colaborativos se hagan en bloques de tarde (Bloques 6 a 10)
         for (g_id, d, b), var in Y_colab_grupo.items():
@@ -882,16 +944,21 @@ class TimetableSolverService:
                 )
             )
 
+            tiene_beneficio_epja = getattr(p, "beneficio_epja_ingreso_tardio", True)
+
             # Construir lista ordenada de bloques libres (prefiriendo bloques intermedios o de tarde antes del Bloque 10)
             bloques_candidatos = (
                 BLOQUES_MANANA if jornada_prof == "MAÑANA"
-                else (BLOQUES_TARDE + self.bloques_epja) if jornada_prof == "VESPERTINA"
+                else (BLOQUES_TARDE + self.bloques_epja) if (jornada_prof == "VESPERTINA" or (es_docente_epja and tiene_beneficio_epja))
                 else (BLOQUES_COMPLETA + ["Bloque 10 Tarde (16:10 - 16:55)"] + (self.bloques_epja if es_docente_epja else []))
             )
 
             slots_libres: List[Tuple[str, str]] = []
             # Primera pasada: Bloques 1 al 9 (Lun-Jue) y 1 al 6 (Viernes)
             for b in bloques_candidatos:
+                # Si tiene el beneficio de entrada tardía, no asignarle horas no lectivas a primera hora (08:00 - 09:30)
+                if es_docente_epja and tiene_beneficio_epja and (b.startswith("Bloque 1 ") or b.startswith("Bloque 2 ")):
+                    continue
                 for d in self.dias:
                     if (d, b) in ocupados_por_prof[p.id]:
                         continue

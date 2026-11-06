@@ -38,6 +38,7 @@ export interface Profesor {
   tipo: TipoProfesor;
   jornada_laboral?: JornadaLaboral;
   bloques_no_disponibles?: string;
+  beneficio_epja_ingreso_tardio?: boolean;
   horas_contrato: number;
   horas_ley_20903: number;
   horas_coordinacion: number;

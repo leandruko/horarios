@@ -5,13 +5,16 @@ import toast, { Toaster } from 'react-hot-toast';
 import HorarioGrid from '../components/HorarioGrid';
 import DashboardGestion from '../components/DashboardGestion';
 import DatabaseEditor from '../components/DatabaseEditor';
+import AuditoriaVentanas from '../components/AuditoriaVentanas';
 import { GenerarHorarioResponse } from '../types/horario';
 
-const API_BASE = 'http://localhost:8000';
+// En local usa el proxy relativo /api-backend si no está definido NEXT_PUBLIC_API_BASE
+// Esto permite que al navegar mediante túneles (Cloudflare, Ngrok, etc.) o red local, todas las peticiones a la BD sigan funcionando sin problema
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api-backend';
 
 export default function Home() {
-  // Vista principal: 'dashboard' (entrada de datos), 'editor' (planilla BD) o 'horario' (grilla generada)
-  const [vista, setVista] = useState<'dashboard' | 'editor' | 'horario'>('dashboard');
+  // Vista principal: 'dashboard' (entrada de datos), 'editor' (planilla BD), 'horario' (grilla generada) o 'ventanas' (auditoría de confort)
+  const [vista, setVista] = useState<'dashboard' | 'editor' | 'horario' | 'ventanas'>('dashboard');
 
   const [data, setData] = useState<GenerarHorarioResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -291,6 +294,16 @@ export default function Home() {
                 </span>
               ) : null}
             </button>
+
+            <button
+              onClick={() => setVista('ventanas')}
+              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${vista === 'ventanas'
+                ? 'bg-white text-amber-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
+            >
+              <span>🧘 Confort & Ventanas</span>
+            </button>
           </div>
         </div>
       </header>
@@ -310,13 +323,20 @@ export default function Home() {
             onDataChange={fetchHorarios}
             onGenerarHorario={handleGenerarHorario}
           />
-        ) : (
+        ) : vista === 'horario' ? (
           <HorarioGrid
             data={data}
             isLoading={loading}
             onGenerarHorario={handleGenerarHorario}
             onSeedDemo={handleSeedDemo}
             apiBaseUrl={API_BASE}
+            onVerAuditoriaVentanas={() => setVista('ventanas')}
+          />
+        ) : (
+          <AuditoriaVentanas
+            data={data}
+            apiBaseUrl={API_BASE}
+            onIrAGrilla={() => setVista('horario')}
           />
         )}
       </div>

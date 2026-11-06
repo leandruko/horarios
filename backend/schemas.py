@@ -38,6 +38,11 @@ class ProfesorBase(BaseModel):
     # Jornada y Disponibilidad Horaria
     jornada_laboral: Optional[str] = Field(default="COMPLETA", example="COMPLETA")  # 'COMPLETA', 'MAÑANA', 'TARDE', 'VESPERTINA'
     bloques_no_disponibles: Optional[str] = Field(default=None, example="Viernes|Bloque 8,Miércoles|Bloque 9")
+    beneficio_epja_ingreso_tardio: Optional[bool] = Field(
+        default=True,
+        example=True,
+        description="Beneficio para docentes EPJA: evita programar clases a primera hora (08:00 - 09:30) y prioriza electivos/talleres en la tarde",
+    )
 
 
 class ProfesorCreate(ProfesorBase):

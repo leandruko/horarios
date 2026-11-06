@@ -26,7 +26,7 @@ interface DatabaseEditorProps {
 type TablaActiva = 'cargas' | 'profesores' | 'electivos' | 'cursos' | 'colaborativos' | 'materias';
 
 export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
-  apiBaseUrl = 'http://localhost:8000',
+  apiBaseUrl = '/api-backend',
   onDataChange,
   onGenerarHorario,
 }) => {
@@ -199,6 +199,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
           minutos_trabajo_pedagogico: p.minutos_trabajo_pedagogico ?? Number(p.horas_trabajo_pedagogico || 0) * 60,
           minutos_colaborativo_pie: p.minutos_colaborativo_pie ?? 0,
           minutos_recreo: p.minutos_recreo ?? 170,
+          beneficio_epja_ingreso_tardio: p.beneficio_epja_ingreso_tardio !== false,
           jornada_laboral: p.jornada_laboral || 'COMPLETA',
           bloques_no_disponibles: p.bloques_no_disponibles || null,
         }),
@@ -242,6 +243,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
           horas_coordinacion: 2,
           horas_atencion_apoderados: 1,
           horas_trabajo_pedagogico: 3,
+          beneficio_epja_ingreso_tardio: true,
           jornada_laboral: 'COMPLETA',
           bloques_no_disponibles: null,
         }),
