@@ -39,8 +39,8 @@ class ProfesorBase(BaseModel):
     jornada_laboral: Optional[str] = Field(default="COMPLETA", example="COMPLETA")  # 'COMPLETA', 'MAÑANA', 'TARDE', 'VESPERTINA'
     bloques_no_disponibles: Optional[str] = Field(default=None, example="Viernes|Bloque 8,Miércoles|Bloque 9")
     beneficio_epja_ingreso_tardio: Optional[bool] = Field(
-        default=True,
-        example=True,
+        default=False,
+        example=False,
         description="Beneficio para docentes EPJA: evita programar clases a primera hora (08:00 - 09:30) y prioriza electivos/talleres en la tarde",
     )
 
@@ -218,6 +218,7 @@ TipoActividadHorario = Literal[
     "AULA_RECURSOS",
     "ELECTIVO",
     "TRABAJO_COLABORATIVO",
+    "CONSEJO_PROFESORES",
     "LEY_20903",
     "REUNION_COORDINACION",
     "ATENCION_APODERADOS",

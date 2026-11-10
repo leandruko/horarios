@@ -56,7 +56,7 @@ class Profesor(Base):
     # Disponibilidad horaria y jornada del profesor
     jornada_laboral = Column(String(30), nullable=False, default="COMPLETA")  # 'COMPLETA', 'MAÑANA', 'TARDE', 'VESPERTINA'
     bloques_no_disponibles = Column(String(500), nullable=True)  # Formato: "Dia|Bloque,Dia|Bloque" (ej: "Viernes|Bloque 8,Miércoles|Bloque 9")
-    beneficio_epja_ingreso_tardio = Column(Boolean, nullable=False, default=True)  # Beneficio para docentes EPJA: evita clases a primera hora (08:00 - 09:30) y ubica electivos/talleres en la tarde
+    beneficio_epja_ingreso_tardio = Column(Boolean, nullable=False, default=False)  # Beneficio para docentes EPJA: evita clases a primera hora (08:00 - 09:30) y ubica electivos/talleres en la tarde
 
     # Relaciones
     cargas_regulares = relationship(

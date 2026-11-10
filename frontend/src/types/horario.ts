@@ -13,7 +13,8 @@ export type TipoActividadHorario =
   | 'LEY_20903'
   | 'REUNION_COORDINACION'
   | 'ATENCION_APODERADOS'
-  | 'TRABAJO_PEDAGOGICO';
+  | 'TRABAJO_PEDAGOGICO'
+  | 'CONSEJO_PROFESORES';
 
 export const MINUTOS_POR_BLOQUE = 45;
 

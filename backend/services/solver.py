@@ -89,7 +89,10 @@ BLOQUES_EPJA: List[str] = [
     "Bloque 12 EPJA (19:15 - 20:15)",
 ]
 
-BLOQUES_TODOS: List[str] = BLOQUES_DIURNOS + BLOQUES_EPJA
+# Bloque Institucional Inamovible para Docentes (Martes 16:30 a 18:30)
+BLOQUE_CONSEJO_PROFESORES: str = "Consejo de Profesores (16:30 - 18:30)"
+
+BLOQUES_TODOS: List[str] = BLOQUES_DIURNOS + [BLOQUE_CONSEJO_PROFESORES] + BLOQUES_EPJA
 
 
 class TimetableSolverService:
@@ -104,7 +107,7 @@ class TimetableSolverService:
         self.dias = dias or DIAS_DEFAULT
         self.bloques_diurnos = bloques_diurnos or BLOQUES_DIURNOS
         self.bloques_epja = bloques_epja or BLOQUES_EPJA
-        self.bloques_todos = self.bloques_diurnos + self.bloques_epja
+        self.bloques_todos = self.bloques_diurnos + [BLOQUE_CONSEJO_PROFESORES] + self.bloques_epja
 
     def get_bloques_curso_dia(self, curso, dia: str) -> List[str]:
         jornada = getattr(curso, "jornada", None)
@@ -227,7 +230,7 @@ class TimetableSolverService:
             ]
 
             blq_titular = sum((c.bloques_totales or 0) for c in cargas_titular)
-            blq_pie = sum((c.bloques_co_docencia or 0) + (c.bloques_aula_recursos or 0) for c in cargas_pie_prof)
+            blq_pie_aula = sum(min(c.bloques_co_docencia or 0, c.bloques_totales or 4) for c in cargas_pie_prof)
             blq_elec = sum((bnd.bloques_semanales or 0) for bnd, _ in elec_prof)
             blq_colab = sum((g.bloques_semanales or 0) for g in grupos_prof)
 
@@ -260,7 +263,7 @@ class TimetableSolverService:
                 )
             }
 
-            blq_solo_clases = blq_titular + blq_pie + blq_elec
+            blq_solo_clases = blq_titular + blq_pie_aula + blq_elec
             if slots_validos_aula and blq_solo_clases > len(slots_validos_aula):
                 exceso = blq_solo_clases - len(slots_validos_aula)
                 errores_criticos.append(
@@ -348,8 +351,101 @@ class TimetableSolverService:
             self.db.commit()
         return cambios
 
-    def resolver_y_guardar(self, max_time_seconds: int = 30) -> Dict[str, Any]:
-        # 0. Ejecutar diagnóstico preliminar para informar con exactitud cualquier error matemático
+    def completar_cargas_jec_automaticas(self) -> List[str]:
+        """
+        Completa las cargas académicas faltantes de cada curso hasta alcanzar su capacidad
+        semanal máxima oficial (38 bloques Básica, 42 bloques Media, 30 bloques Kínder / 1°-2°,
+        20 bloques Pre-Kínder) para asegurar que ningún estudiante tenga bloques libres
+        antes de su hora oficial de salida.
+        """
+        cursos = self.db.query(Curso).filter(Curso.nivel.in_(["Basica", "Media", "Parvularia"])).all()
+        bandas = self.db.query(BandaElectiva).options(joinedload(BandaElectiva.cursos)).all()
+        profesores = {p.id: p for p in self.db.query(Profesor).all()}
+
+        # Mapeo de Profesores Jefes / Responsables por curso
+        prof_map = {
+            "Pre-Kínder": (24, "Taller de Juego y Psicomotricidad Infantil"),
+            "4° Básico": (18, "Taller JEC: Refuerzo Pedagógico y Acompañamiento"),
+            "5° Básico": (27, "Taller JEC: Refuerzo Pedagógico"),
+            "6° Básico": (4, "Taller JEC: Refuerzo y Nivelación de Aprendizajes"),
+            "7° Básico": (14, "Taller JEC: Refuerzo y Acompañamiento Escolar"),
+            "8° Básico": (15, "Taller JEC: Preparación Enseñanza Media"),
+            "1° Medio": (3, "Taller JEC: Orientación Vocacional y Refuerzo"),
+            "4° Medio": (6, "Taller JEC: Orientación y Preparación Post-Secundaria"),
+        }
+
+        cambios = []
+        for c in cursos:
+            cap_semanal = sum(len(self.get_bloques_curso_dia(c, d)) for d in self.dias)
+            cargas_c = self.db.query(CargaAcademica).filter(CargaAcademica.curso_id == c.id).all()
+            bnds_c = [b for b in bandas if any(k.id == c.id for k in b.cursos)]
+            tot = sum(cg.bloques_totales or 4 for cg in cargas_c) + sum(b.bloques_semanales for b in bnds_c)
+            faltan = cap_semanal - tot
+            if faltan <= 0:
+                continue
+
+            if c.nombre == "Kínder":
+                # Kínder: 8 bloques para Romina Lemus y 2 bloques para Cecilia Opazo (Ed. Física Parvularia)
+                # Esto permite que Romina Lemus tenga 2 bloques libres para el Grupo Colaborativo Parvularia
+                cg1 = CargaAcademica(
+                    curso_id=c.id,
+                    profesor_regular_id=23,
+                    asignatura="Taller de Autonomía y Hábitos Infantiles",
+                    bloques_totales=8,
+                    bloques_co_docencia=0,
+                    bloques_aula_recursos=0,
+                )
+                cg2 = CargaAcademica(
+                    curso_id=c.id,
+                    profesor_regular_id=17,
+                    asignatura="Educación Física y Psicomotricidad Parvularia",
+                    bloques_totales=2,
+                    bloques_co_docencia=0,
+                    bloques_aula_recursos=0,
+                )
+                self.db.add(cg1)
+                self.db.add(cg2)
+                cambios.append(f"Kínder: +8 blq Taller Autonomía (Romina Lemus) y +2 blq Ed. Física (Cecilia Opazo)")
+            elif c.nombre in prof_map:
+                pid, asig = prof_map[c.nombre]
+                p_obj = profesores.get(pid)
+                p_nom = p_obj.nombre.split("(")[0].strip() if p_obj else "Docente Jefe"
+                cg = CargaAcademica(
+                    curso_id=c.id,
+                    profesor_regular_id=pid,
+                    asignatura=asig,
+                    bloques_totales=faltan,
+                    bloques_co_docencia=0,
+                    bloques_aula_recursos=0,
+                )
+                self.db.add(cg)
+                cambios.append(f"{c.nombre}: +{faltan} blq {asig} ({p_nom})")
+            else:
+                if cargas_c:
+                    pid = cargas_c[0].profesor_regular_id
+                    asig = f"Taller JEC: Refuerzo y Acompañamiento ({c.nombre})"
+                    cg = CargaAcademica(
+                        curso_id=c.id,
+                        profesor_regular_id=pid,
+                        asignatura=asig,
+                        bloques_totales=faltan,
+                        bloques_co_docencia=0,
+                        bloques_aula_recursos=0,
+                    )
+                    self.db.add(cg)
+                    cambios.append(f"{c.nombre}: +{faltan} blq {asig}")
+
+        if cambios:
+            self.db.commit()
+        return cambios
+
+    def resolver_y_guardar(self, max_time_seconds: int = 15, auto_completar_jec: bool = True) -> Dict[str, Any]:
+        # 0. Si auto_completar_jec=True, rellenar cualquier déficit de horas en cursos para evitar bloques vacíos
+        cambios_jec = []
+        if auto_completar_jec:
+            cambios_jec = self.completar_cargas_jec_automaticas()
+
+        # 0.1 Ejecutar diagnóstico preliminar para informar con exactitud cualquier error matemático
         diag = self.diagnosticar_conflictos()
         if not diag["factible_preliminar"]:
             detalle_errores = "\n".join(diag["errores_criticos"])
@@ -406,25 +502,20 @@ class TimetableSolverService:
                 "horarios": [],
             }
 
-        # 2. Inicializar Modelo CP-SAT
+        # 2. Inicializar Modelo CP-SAT (Fase 1: Núcleo Duro de Aula)
         model = cp_model.CpModel()
 
         # Diccionarios de variables de decisión
         X_reg: Dict[Tuple[int, str, str], cp_model.IntVar] = {}
         X_co: Dict[Tuple[int, str, str], cp_model.IntVar] = {}
-        X_ar: Dict[Tuple[int, str, str], cp_model.IntVar] = {}
 
         # Bandas de Electivos (3° y 4° Medio)
         Z_banda: Dict[Tuple[int, str, str], cp_model.IntVar] = {}
 
-        # Grupos de Trabajo Colaborativo (Multi-Docente)
-        Y_colab_grupo: Dict[Tuple[int, str, str], cp_model.IntVar] = {}
-
-        # --- A. Variables para Cargas Académicas Regulares ---
+        # --- A. Variables para Cargas Académicas Regulares y Co-docencia ---
         for c in cargas:
             bloques_totales = c.bloques_totales or c.bloques_requeridos or 4
             co_doc = min(c.bloques_co_docencia or 0, bloques_totales)
-            ar_bloques = c.bloques_aula_recursos or 0
 
             for d in self.dias:
                 bloques_curso_dia = self.get_bloques_curso_dia(c.curso, d)
@@ -433,20 +524,12 @@ class TimetableSolverService:
                         X_reg[(c.id, d, b)] = model.NewBoolVar(f"x_reg_c{c.id}_{d}_{b}")
                     if co_doc > 0 and c.profesor_pie_id:
                         X_co[(c.id, d, b)] = model.NewBoolVar(f"x_co_c{c.id}_{d}_{b}")
-                    if ar_bloques > 0 and c.profesor_pie_id:
-                        X_ar[(c.id, d, b)] = model.NewBoolVar(f"x_ar_c{c.id}_{d}_{b}")
 
         # --- B. Variables para Bandas de Electivos (3° y 4° Medio) ---
         for bnd in bandas_electivas:
             for d in self.dias:
                 for b in self.bloques_diurnos:
                     Z_banda[(bnd.id, d, b)] = model.NewBoolVar(f"z_banda{bnd.id}_{d}_{b}")
-
-        # --- C. Variables para Grupos de Trabajo Colaborativo ---
-        for grp in grupos_colab:
-            for d in self.dias:
-                for b in self.bloques_diurnos:
-                    Y_colab_grupo[(grp.id, d, b)] = model.NewBoolVar(f"y_grp{grp.id}_{d}_{b}")
 
         # =====================================================================
         # RESTRICCIONES DE CANTIDADES DE BLOQUES (Hard Constraints)
@@ -457,7 +540,6 @@ class TimetableSolverService:
             bloques_totales = c.bloques_totales or c.bloques_requeridos or 4
             co_doc = min(c.bloques_co_docencia or 0, bloques_totales)
             solos = bloques_totales - co_doc
-            ar_bloques = c.bloques_aula_recursos or 0
 
             if solos > 0:
                 model.Add(
@@ -466,10 +548,6 @@ class TimetableSolverService:
             if co_doc > 0 and c.profesor_pie_id:
                 model.Add(
                     sum(X_co[(c.id, d, b)] for d in self.dias for b in self.get_bloques_curso_dia(c.curso, d)) == co_doc
-                )
-            if ar_bloques > 0 and c.profesor_pie_id:
-                model.Add(
-                    sum(X_ar[(c.id, d, b)] for d in self.dias for b in self.get_bloques_curso_dia(c.curso, d)) == ar_bloques
                 )
 
         # 2. Bandas Electivas (3° y 4° Medio)
@@ -487,12 +565,6 @@ class TimetableSolverService:
                 for b in self.bloques_diurnos:
                     if b not in bloques_permitidos_banda:
                         model.Add(Z_banda[(bnd.id, d, b)] == 0)
-
-        # 3. Grupos de Trabajo Colaborativo (Multi-Docente)
-        for grp in grupos_colab:
-            model.Add(
-                sum(Y_colab_grupo[(grp.id, d, b)] for d in self.dias for b in self.bloques_diurnos) == grp.bloques_semanales
-            )
 
         # =====================================================================
         # RESTRICCIONES DE AULA DE CURSO, COMPACTACIÓN (SIN VENTANAS) Y EQUILIBRIO DIARIO
@@ -547,23 +619,22 @@ class TimetableSolverService:
                 # 2. Equilibrio diario de carga del curso respetando el tope de salida de cada día (ej. Viernes máx 6 bloques)
                 if ocupados_dia and total_bloques_curso > 0:
                     cap_dia = len(bloques_curso_dia)
-                    min_dia = min(max(1, cap_dia - 1), min_diario_base) if d == "Viernes" else min(cap_dia, min_diario_base)
-                    max_dia = min(cap_dia, max_diario_base)
-                    model.Add(sum(ocupados_dia) >= min_dia)
-                    model.Add(sum(ocupados_dia) <= max_dia)
-
-                # 3. Aula de Recursos (AR) solo puede ocurrir cuando el curso está efectivamente en clases ese bloque
-                for b in bloques_curso_dia:
-                    if (curso.id, d, b) in ocupacion_curso:
-                        occ_var = ocupacion_curso[(curso.id, d, b)]
-                        for c in cargas_curso:
-                            if (c.id, d, b) in X_ar:
-                                model.Add(X_ar[(c.id, d, b)] <= occ_var)
+                    cap_semanal_curso = sum(len(self.get_bloques_curso_dia(curso, dia_x)) for dia_x in self.dias)
+                    if total_bloques_curso >= cap_semanal_curso:
+                        # Si el curso tiene carga completa, se exige el 100% de bloques llenos hasta la hora de salida oficial
+                        model.Add(sum(ocupados_dia) == cap_dia)
+                    else:
+                        min_dia = min(max(1, cap_dia - 1), min_diario_base) if d == "Viernes" else min(cap_dia, min_diario_base)
+                        max_dia = min(cap_dia, max_diario_base)
+                        model.Add(sum(ocupados_dia) >= min_dia)
+                        model.Add(sum(ocupados_dia) <= max_dia)
 
         # =====================================================================
-        # RESTRICCIÓN UNIVERSAL DE NO SOLAPAMIENTO Y DISPONIBILIDAD DE DOCENTES
-        # Un profesor solo puede estar en 1 actividad por bloque, respetando sus bloques no disponibles
+        # RESTRICCIÓN UNIVERSAL DE NO SOLAPAMIENTO Y DISPONIBILIDAD DE DOCENTES (FASE 1)
+        # Un profesor solo puede estar en 1 actividad de aula por bloque, respetando sus bloques no disponibles
         # =====================================================================
+        actividades_docente_map: Dict[Tuple[int, str, str], List[cp_model.IntVar]] = {}
+
         for p in profesores:
             # Bloques excluidos específicos (formato: "Dia|Bloque", ej: "Viernes|Bloque 8,Miércoles|Bloque 9")
             bloques_excluidos = set()
@@ -582,9 +653,6 @@ class TimetableSolverService:
                 for it in bnd.items:
                     if it.profesor_id == p.id:
                         items_electivos_prof.append((bnd.id, it))
-
-            # Grupos colaborativos donde este profesor participa
-            grupos_prof = [grp for grp in grupos_colab if any(prof.id == p.id for prof in grp.profesores)]
 
             # Un docente solo puede tener actividades en bloques EPJA si tiene jornada VESPERTINA o dicta clases en un curso EPJA
             es_docente_epja = (
@@ -606,7 +674,7 @@ class TimetableSolverService:
                             break
 
                     # Restricción general por jornada laboral del profesor y beneficio EPJA
-                    tiene_beneficio_epja = getattr(p, "beneficio_epja_ingreso_tardio", True)
+                    tiene_beneficio_epja = getattr(p, "beneficio_epja_ingreso_tardio", False) is True
                     if not es_docente_epja and b in self.bloques_epja:
                         bloque_bloqueado = True
                     elif jornada_prof == "VESPERTINA" and b in BLOQUES_MANANA:
@@ -622,24 +690,18 @@ class TimetableSolverService:
                             if (c.id, d, b) in X_co:
                                 actividades.append(X_co[(c.id, d, b)])
 
-                        # 2. Como educador/a PIE
-                        if c.profesor_pie_id == p.id:
+                        # 2. Como educador/a PIE en co-docencia de aula (si no es el mismo titular)
+                        if c.profesor_pie_id == p.id and c.profesor_regular_id != p.id:
                             if (c.id, d, b) in X_co:
                                 actividades.append(X_co[(c.id, d, b)])
-                            if (c.id, d, b) in X_ar:
-                                actividades.append(X_ar[(c.id, d, b)])
 
                     # 3. En materias electivas de Banda
                     for bnd_id, it in items_electivos_prof:
                         if (bnd_id, d, b) in Z_banda:
                             actividades.append(Z_banda[(bnd_id, d, b)])
 
-                    # 4. En Grupos Colaborativos Multi-Docente
-                    for grp in grupos_prof:
-                        if (grp.id, d, b) in Y_colab_grupo:
-                            actividades.append(Y_colab_grupo[(grp.id, d, b)])
-
                     if actividades:
+                        actividades_docente_map[(p.id, d, b)] = actividades
                         if bloque_bloqueado:
                             model.Add(sum(actividades) == 0)
                         else:
@@ -651,14 +713,12 @@ class TimetableSolverService:
         recompensas = []
         penalizaciones = []
 
-        # Identificar profesores de EPJA con beneficio de entrada tardía activo
-        profs_epja_beneficio_ids = {
+        # Identificar profesores con beneficio de entrada tardía o jornada de tarde/vespertina
+        # Solo aplica si está explícitamente activado en beneficio_epja_ingreso_tardio o su jornada es TARDE/VESPERTINA
+        profs_ingreso_tardio_ids = {
             p.id for p in profesores
-            if (getattr(p, "jornada_laboral", "") == "VESPERTINA" or any(
-                c.curso and c.curso.nivel == "EPJA"
-                for c in cargas
-                if c.profesor_regular_id == p.id or c.profesor_pie_id == p.id
-            )) and getattr(p, "beneficio_epja_ingreso_tardio", True)
+            if (getattr(p, "beneficio_epja_ingreso_tardio", False) is True)
+            or getattr(p, "jornada_laboral", "") in ("VESPERTINA", "TARDE")
         }
 
         # 1. Ubicación preferida y bloques dobles consecutivos para Bandas Electivas
@@ -670,7 +730,7 @@ class TimetableSolverService:
             ("Bloque 8 (14:40 - 15:25)", "Bloque 9 (15:25 - 16:10)"),
         ]
         for bnd in bandas_electivas:
-            banda_tiene_prof_epja = any(it.profesor_id in profs_epja_beneficio_ids for it in bnd.items)
+            banda_tiene_prof_tarde = any(it.profesor_id in profs_ingreso_tardio_ids for it in bnd.items)
 
             for d in self.dias:
                 for b in self.bloques_diurnos:
@@ -678,15 +738,15 @@ class TimetableSolverService:
                     es_primera_hora = ("Bloque 1" in b or "Bloque 2" in b)
                     es_ultima_hora = ("Bloque 7" in b or "Bloque 8" in b or "Bloque 9" in b)
 
-                    if banda_tiene_prof_epja:
-                        # Si la banda incluye a un docente EPJA, ubicarla en la tarde para conectarla con el turno nocturno
+                    if banda_tiene_prof_tarde:
+                        # Si la banda incluye a un docente EPJA o de tarde, ubicarla en la tarde para conectar con su turno
                         if es_ultima_hora:
-                            recompensas.append(var * 30)
+                            recompensas.append(var * 35)
                         elif es_primera_hora:
-                            penalizaciones.append(var * 60)
+                            penalizaciones.append(var * 80)
                     elif bnd.preferencia_horario == "PRIMERA_HORA":
                         if es_primera_hora:
-                            recompensas.append(var * 10)  # Fuerte incentivo para 08:00 a 09:30
+                            recompensas.append(var * 10)
                         else:
                             penalizaciones.append(var * 5)
                     elif bnd.preferencia_horario == "ULTIMA_HORA":
@@ -702,54 +762,35 @@ class TimetableSolverService:
                         model.AddBoolAnd([Z_banda[(bnd.id, d, b1)], Z_banda[(bnd.id, d, b2)]]).OnlyEnforceIf(par_var)
                         recompensas.append(par_var * 12)
 
-        # 1.1 Incentivar que las clases diurnas (talleres PAES, electivos, regulares) de docentes EPJA vayan en la TARDE
-        for p_id in profs_epja_beneficio_ids:
+        # 1.1 Confort docente: Compactación de clases continuas por día y entrada tardía
+        for p in profesores:
+            es_tarde = p.id in profs_ingreso_tardio_ids
             for d in self.dias:
-                for b in self.bloques_diurnos:
-                    vars_p_b = []
-                    for c in cargas:
-                        if c.profesor_regular_id == p_id:
-                            if (c.id, d, b) in X_reg:
-                                vars_p_b.append(X_reg[(c.id, d, b)])
-                            if (c.id, d, b) in X_co:
-                                vars_p_b.append(X_co[(c.id, d, b)])
-                        if c.profesor_pie_id == p_id:
-                            if (c.id, d, b) in X_co:
-                                vars_p_b.append(X_co[(c.id, d, b)])
-                            if (c.id, d, b) in X_ar:
-                                vars_p_b.append(X_ar[(c.id, d, b)])
+                bloques_del_dia = self.bloques_diurnos[:6] if d == "Viernes" else self.bloques_diurnos[:9]
+                act_vars_dia = []
+                for b in bloques_del_dia:
+                    if (p.id, d, b) in actividades_docente_map:
+                        v = sum(actividades_docente_map[(p.id, d, b)])
+                        act_vars_dia.append((b, v))
+                        # Entrada tardía para profesores de tarde / EPJA
+                        if es_tarde:
+                            if b.startswith("Bloque 1 ") or b.startswith("Bloque 2 "):
+                                penalizaciones.append(v * 150)
+                            elif any(b.startswith(tb) for tb in ("Bloque 7", "Bloque 8", "Bloque 9", "Bloque 10")):
+                                recompensas.append(v * 60)
+                    else:
+                        act_vars_dia.append((b, None))
 
-                    for bnd in bandas_electivas:
-                        if any(it.profesor_id == p_id for it in bnd.items):
-                            if (bnd.id, d, b) in Z_banda:
-                                vars_p_b.append(Z_banda[(bnd.id, d, b)])
+                # Recompensar que las clases del docente sean consecutivas en el día (evita huecos intermedios)
+                for i in range(len(act_vars_dia) - 1):
+                    b1, v1 = act_vars_dia[i]
+                    b2, v2 = act_vars_dia[i + 1]
+                    if v1 is not None and v2 is not None:
+                        juntos_doc = model.NewBoolVar(f"juntos_doc_p{p.id}_{d}_{i}")
+                        model.Add(v1 + v2 >= 2 * juntos_doc)
+                        recompensas.append(juntos_doc * 16)
 
-                    for grp in grupos_colab:
-                        if any(prof.id == p_id for prof in grp.profesores):
-                            if (grp.id, d, b) in Y_colab_grupo:
-                                vars_p_b.append(Y_colab_grupo[(grp.id, d, b)])
-
-                    if vars_p_b:
-                        suma_act = sum(vars_p_b)
-                        es_primera_hora = any(b.startswith(pb) for pb in ("Bloque 1", "Bloque 2"))
-                        es_media_manana = any(b.startswith(mb) for mb in ("Bloque 3", "Bloque 4"))
-                        es_tarde = any(b.startswith(tb) for tb in ("Bloque 7", "Bloque 8", "Bloque 9", "Bloque 10"))
-
-                        if es_primera_hora:
-                            penalizaciones.append(suma_act * 150)  # Evitar 08:00 a 09:30 para otorgar ingreso tardío
-                        elif es_media_manana:
-                            penalizaciones.append(suma_act * 40)   # Desincentivar 09:50 a 11:20
-                        elif es_tarde:
-                            recompensas.append(suma_act * 80)     # Fuerte incentivo para ubicar talleres/electivos en la tarde empalmando con EPJA
-
-        # 2. Preferir que los Grupos Colaborativos se hagan en bloques de tarde (Bloques 6 a 10)
-        for (g_id, d, b), var in Y_colab_grupo.items():
-            if "Bloque 1" in b or "Bloque 2" in b:
-                penalizaciones.append(var * 8)
-            elif "Bloque 7" in b or "Bloque 8" in b or "Bloque 9" in b or "Bloque 10" in b:
-                recompensas.append(var * 5)
-
-        # 3. Distribuir materias regulares en máx 2 bloques por día y JUNTAR BLOQUES CONSECUTIVOS (ej. Matemática, Lenguaje)
+        # 2. Distribuir materias regulares en máx 2 bloques por día y JUNTAR BLOQUES CONSECUTIVOS (ej. Matemática, Lenguaje)
         for c in cargas:
             tot = c.bloques_totales or 4
             es_prioritaria_doble = any(
@@ -871,22 +912,7 @@ class TimetableSolverService:
                 )
                 nuevos_horarios.append(h)
 
-        # 3. Aula de Recursos (AR)
-        for (c_id, d, b), var in X_ar.items():
-            if solver.Value(var) == 1:
-                carga = cargas_dict[c_id]
-                h = HorarioGenerado(
-                    carga_academica_id=c_id,
-                    profesor_id=carga.profesor_pie_id,
-                    curso_id=carga.curso_id,
-                    dia=d,
-                    bloque=b,
-                    tipo_actividad="AULA_RECURSOS",
-                    titulo=f"AR {carga.curso.nombre} ({carga.asignatura})",
-                )
-                nuevos_horarios.append(h)
-
-        # 4. Bandas de Electivos (3° y 4° Medio)
+        # 3. Bandas de Electivos (3° y 4° Medio)
         for (bnd_id, d, b), var in Z_banda.items():
             if solver.Value(var) == 1:
                 bnd = next(b for b in bandas_electivas if b.id == bnd_id)
@@ -902,29 +928,150 @@ class TimetableSolverService:
                     )
                     nuevos_horarios.append(h)
 
-        # 5. Grupos de Trabajo Colaborativo (Multi-Docente)
-        for (grp_id, d, b), var in Y_colab_grupo.items():
-            if solver.Value(var) == 1:
-                grp = next(g for g in grupos_colab if g.id == grp_id)
-                for prof_m in grp.profesores:
-                    h = HorarioGenerado(
-                        grupo_colaborativo_id=grp_id,
-                        profesor_id=prof_m.id,
-                        curso_id=None,
-                        dia=d,
-                        bloque=b,
-                        tipo_actividad="TRABAJO_COLABORATIVO",
-                        titulo=f"Colaborativo: {grp.nombre}",
-                    )
-                    nuevos_horarios.append(h)
+        # 4. Bloque Inamovible Institucional: Consejo de Profesores (Martes 16:30 a 18:30)
+        # Actividad fija para toda la planta docente del establecimiento (no visible en horario de alumnos)
+        for p in profesores:
+            h_consejo = HorarioGenerado(
+                profesor_id=p.id,
+                curso_id=None,
+                dia="Martes",
+                bloque=BLOQUE_CONSEJO_PROFESORES,
+                tipo_actividad="CONSEJO_PROFESORES",
+                titulo="Consejo de Profesores",
+            )
+            nuevos_horarios.append(h_consejo)
 
-        # 6. Asignar Horas No Lectivas Individuales en los bloques libres de cada docente
+        # Matriz de ocupación docente tras Fase 1
         ocupados_por_prof: Dict[int, set] = {p.id: set() for p in profesores}
         for h in nuevos_horarios:
             if h.profesor_id in ocupados_por_prof:
                 ocupados_por_prof[h.profesor_id].add((h.dia, h.bloque))
             if h.profesor_pie_id and h.profesor_pie_id in ocupados_por_prof:
                 ocupados_por_prof[h.profesor_pie_id].add((h.dia, h.bloque))
+
+        # Evitar asignación de bloques individuales en Martes Bloque 10 Tarde para facilitar asistencia al Consejo
+        for p in profesores:
+            ocupados_por_prof[p.id].add(("Martes", "Bloque 10 Tarde (16:10 - 16:55)"))
+
+        # Mapa de ocupación de cursos en Fase 1 para coordinar Aulas de Recursos (AR)
+        ocupacion_curso_eval = set()
+        for (c_id, d, b), var in X_reg.items():
+            if solver.Value(var) == 1:
+                ocupacion_curso_eval.add((cargas_dict[c_id].curso_id, d, b))
+        for (c_id, d, b), var in X_co.items():
+            if solver.Value(var) == 1:
+                ocupacion_curso_eval.add((cargas_dict[c_id].curso_id, d, b))
+        for (bnd_id, d, b), var in Z_banda.items():
+            if solver.Value(var) == 1:
+                bnd = next(b for b in bandas_electivas if b.id == bnd_id)
+                for cur in bnd.cursos:
+                    ocupacion_curso_eval.add((cur.id, d, b))
+
+        # =====================================================================
+        # FASE 2: RELLENO FLEXIBLE DE APOYO (COLABORATIVOS DEC. 170 Y AULAS DE RECURSOS)
+        # =====================================================================
+
+        # A. Grupos de Trabajo Colaborativo (Multi-Docente Decreto 170)
+        # Priorizar tarde (Bloques 7, 8, 9, 10), luego media mañana (Bloques 5, 6, 3, 4)
+        slots_candidatos_colab = []
+        for b in (BLOQUES_TARDE + ["Bloque 5 (11:40 - 12:25)", "Bloque 6 (12:25 - 13:10)", "Bloque 3 (09:50 - 10:35)", "Bloque 4 (10:35 - 11:20)"]):
+            for d in self.dias:
+                if d == "Martes" and (b == BLOQUE_CONSEJO_PROFESORES or "Bloque 10" in b):
+                    continue
+                slots_candidatos_colab.append((d, b))
+
+        for grp in grupos_colab:
+            blq_necesarios = grp.bloques_semanales or 2
+            profs_en_grupo = grp.profesores
+            asignados_grp = 0
+
+            # Intento 1: slots donde TODOS los profesores del grupo estén libres
+            for d, b in slots_candidatos_colab:
+                if asignados_grp >= blq_necesarios:
+                    break
+                todos_libres = all((d, b) not in ocupados_por_prof[prof.id] for prof in profs_en_grupo)
+                if todos_libres:
+                    for prof_m in profs_en_grupo:
+                        nuevos_horarios.append(
+                            HorarioGenerado(
+                                grupo_colaborativo_id=grp.id,
+                                profesor_id=prof_m.id,
+                                curso_id=None,
+                                dia=d,
+                                bloque=b,
+                                tipo_actividad="TRABAJO_COLABORATIVO",
+                                titulo=f"Colaborativo: {grp.nombre}",
+                            )
+                        )
+                        ocupados_por_prof[prof_m.id].add((d, b))
+                    asignados_grp += 1
+
+            # Intento 2 (fallback si tienen turnos distintos): quórum disponible
+            if asignados_grp < blq_necesarios and len(profs_en_grupo) > 1:
+                for d, b in slots_candidatos_colab:
+                    if asignados_grp >= blq_necesarios:
+                        break
+                    libres = [prof for prof in profs_en_grupo if (d, b) not in ocupados_por_prof[prof.id]]
+                    if len(libres) >= (len(profs_en_grupo) // 2) + 1:
+                        for prof_m in libres:
+                            nuevos_horarios.append(
+                                HorarioGenerado(
+                                    grupo_colaborativo_id=grp.id,
+                                    profesor_id=prof_m.id,
+                                    curso_id=None,
+                                    dia=d,
+                                    bloque=b,
+                                    tipo_actividad="TRABAJO_COLABORATIVO",
+                                    titulo=f"Colaborativo: {grp.nombre}",
+                                )
+                            )
+                            ocupados_por_prof[prof_m.id].add((d, b))
+                        asignados_grp += 1
+
+        # B. Aulas de Recursos (AR)
+        # Asignar en bloques donde el curso esté efectivamente en clases y la educadora PIE esté disponible
+        cargas_con_ar = [c for c in cargas if (c.bloques_aula_recursos or 0) > 0 and c.profesor_pie_id]
+        for c in cargas_con_ar:
+            blq_ar_necesarios = c.bloques_aula_recursos or 1
+            pie_id = c.profesor_pie_id
+            pie_prof = profs_dict.get(pie_id)
+            bloques_excluidos_pie = set()
+            if pie_prof and getattr(pie_prof, "bloques_no_disponibles", None):
+                for item in pie_prof.bloques_no_disponibles.split(","):
+                    if "|" in item:
+                        d_exc, b_exc = item.split("|", 1)
+                        bloques_excluidos_pie.add((d_exc.strip(), b_exc.strip()))
+
+            asignados_ar = 0
+            for d in self.dias:
+                if asignados_ar >= blq_ar_necesarios:
+                    break
+                for b in self.get_bloques_curso_dia(c.curso, d):
+                    if asignados_ar >= blq_ar_necesarios:
+                        break
+                    if (c.curso_id, d, b) in ocupacion_curso_eval and (d, b) not in ocupados_por_prof[pie_id]:
+                        if any(
+                            d == d_exc and (b.startswith(b_exc + " ") or b.startswith(b_exc + "(") or b.split("(")[0].strip() == b_exc)
+                            for (d_exc, b_exc) in bloques_excluidos_pie
+                        ):
+                            continue
+                        nuevos_horarios.append(
+                            HorarioGenerado(
+                                carga_academica_id=c.id,
+                                profesor_id=pie_id,
+                                curso_id=c.curso_id,
+                                dia=d,
+                                bloque=b,
+                                tipo_actividad="AULA_RECURSOS",
+                                titulo=f"AR {c.curso.nombre} ({c.asignatura})",
+                            )
+                        )
+                        ocupados_por_prof[pie_id].add((d, b))
+                        asignados_ar += 1
+
+        # =====================================================================
+        # FASE 3: RELLENO CONTRACTUAL INDIVIDUAL (LEY 20.903, ATENCIÓN, TRABAJO PED.)
+        # =====================================================================
 
         for p in profesores:
             bloques_excluidos = set()
@@ -935,63 +1082,93 @@ class TimetableSolverService:
                         bloques_excluidos.add((d_exc.strip(), b_exc.strip()))
 
             jornada_prof = getattr(p, "jornada_laboral", "COMPLETA")
-            es_docente_epja = (
-                jornada_prof == "VESPERTINA"
-                or any(
-                    c.curso and c.curso.nivel == "EPJA"
-                    for c in cargas
-                    if c.profesor_regular_id == p.id or c.profesor_pie_id == p.id
-                )
-            )
+            es_tarde = p.id in profs_ingreso_tardio_ids
 
-            tiene_beneficio_epja = getattr(p, "beneficio_epja_ingreso_tardio", True)
-
-            # Construir lista ordenada de bloques libres (prefiriendo bloques intermedios o de tarde antes del Bloque 10)
             bloques_candidatos = (
                 BLOQUES_MANANA if jornada_prof == "MAÑANA"
-                else (BLOQUES_TARDE + self.bloques_epja) if (jornada_prof == "VESPERTINA" or (es_docente_epja and tiene_beneficio_epja))
-                else (BLOQUES_COMPLETA + ["Bloque 10 Tarde (16:10 - 16:55)"] + (self.bloques_epja if es_docente_epja else []))
+                else (BLOQUES_TARDE + self.bloques_epja) if jornada_prof == "VESPERTINA"
+                else (BLOQUES_COMPLETA + ["Bloque 10 Tarde (16:10 - 16:55)"] + (self.bloques_epja if es_tarde else []))
             )
-
-            slots_libres: List[Tuple[str, str]] = []
-            # Primera pasada: Bloques 1 al 9 (Lun-Jue) y 1 al 6 (Viernes)
-            for b in bloques_candidatos:
-                # Si tiene el beneficio de entrada tardía, no asignarle horas no lectivas a primera hora (08:00 - 09:30)
-                if es_docente_epja and tiene_beneficio_epja and (b.startswith("Bloque 1 ") or b.startswith("Bloque 2 ")):
-                    continue
-                for d in self.dias:
-                    if (d, b) in ocupados_por_prof[p.id]:
-                        continue
-                    if any(
-                        d == d_exc and (b.startswith(b_exc + " ") or b.startswith(b_exc + "(") or b.split("(")[0].strip() == b_exc)
-                        for (d_exc, b_exc) in bloques_excluidos
-                    ):
-                        continue
-                    slots_libres.append((d, b))
 
             cola_no_lectiva: List[Tuple[str, str]] = []
             etiqueta_reunion = "Reunión PIE" if p.tipo == "PIE" else "Atención Apoderados"
             primer_nom = p.nombre.split(" ")[0]
             for _ in range(p.horas_ley_20903 or 0):
                 cola_no_lectiva.append(("LEY_20903", f"Ley 20.903 ({primer_nom})"))
-            for _ in range(p.horas_coordinacion or 0):
-                cola_no_lectiva.append(("REUNION_COORDINACION", f"Reunión Coordinación ({primer_nom})"))
+            # Nota: Las horas de Coordinación (120 min) corresponden al Consejo de Profesores institucional
+            # de los Martes (16:30 - 18:30) ya asignado en Fase 1 a todos los docentes (Regulares y PIE),
+            # por lo que no se duplican como bloques individuales dispersos durante la semana.
             for _ in range(p.horas_atencion_apoderados or 0):
                 cola_no_lectiva.append(("ATENCION_APODERADOS", f"{etiqueta_reunion} ({primer_nom})"))
             for _ in range(p.horas_trabajo_pedagogico or 0):
                 cola_no_lectiva.append(("TRABAJO_PEDAGOGICO", f"Trabajo Pedagógico ({primer_nom})"))
 
-            for (tipo_act, tit_act), (d_libre, b_libre) in zip(cola_no_lectiva, slots_libres):
-                nuevos_horarios.append(
-                    HorarioGenerado(
-                        profesor_id=p.id,
-                        dia=d_libre,
-                        bloque=b_libre,
-                        tipo_actividad=tipo_act,
-                        titulo=tit_act,
+            # Asignar cada actividad no lectiva en el slot que maximice la compactación,
+            # cierre ventanas existentes y respete el ingreso tardío
+            for tipo_act, tit_act in cola_no_lectiva:
+                mejor_slot = None
+                mejor_score = -999999
+
+                for d in self.dias:
+                    # Bloques diurnos ya ocupados por este docente en este día
+                    acts_dia = [b for (dia_x, b) in ocupados_por_prof[p.id] if dia_x == d and b in BLOQUES_DIURNOS]
+                    idxs_ocupados = [BLOQUES_DIURNOS.index(b) for b in acts_dia]
+                    tiene_clases_dia = len(idxs_ocupados) > 0
+
+                    for b in bloques_candidatos:
+                        if (d, b) in ocupados_por_prof[p.id]:
+                            continue
+                        if any(d == d_exc and (b.startswith(b_exc + " ") or b.startswith(b_exc + "(") or b.split("(")[0].strip() == b_exc) for (d_exc, b_exc) in bloques_excluidos):
+                            continue
+                        if b not in BLOQUES_DIURNOS:
+                            continue
+
+                        idx = BLOQUES_DIURNOS.index(b)
+                        score = 0
+
+                        # 1. Protección de entrada tardía para docentes EPJA / Tarde
+                        if es_tarde and idx in (0, 1):
+                            score -= 5000  # Evitar 08:00 - 09:30
+
+                        if tiene_clases_dia:
+                            min_idx = min(idxs_ocupados)
+                            max_idx = max(idxs_ocupados)
+
+                            if min_idx < idx < max_idx:
+                                # ¡Cierra una ventana existente!
+                                score += 3000
+                            elif idx == min_idx - 1 or idx == max_idx + 1:
+                                # ¡Adyacente continuo! No crea ventana
+                                score += 1500
+                            elif idx < min_idx:
+                                dist = min_idx - idx
+                                score += 500 - dist * 120
+                            elif idx > max_idx:
+                                dist = idx - max_idx
+                                score += 500 - dist * 100
+                        else:
+                            # Día sin clases
+                            if es_tarde:
+                                score += (idx * 20)
+                            else:
+                                score += 50 - (idx * 10)
+
+                        if score > mejor_score:
+                            mejor_score = score
+                            mejor_slot = (d, b)
+
+                if mejor_slot:
+                    d_sel, b_sel = mejor_slot
+                    nuevos_horarios.append(
+                        HorarioGenerado(
+                            profesor_id=p.id,
+                            dia=d_sel,
+                            bloque=b_sel,
+                            tipo_actividad=tipo_act,
+                            titulo=tit_act,
+                        )
                     )
-                )
-                ocupados_por_prof[p.id].add((d_libre, b_libre))
+                    ocupados_por_prof[p.id].add((d_sel, b_sel))
 
         self.db.add_all(nuevos_horarios)
         self.db.commit()
@@ -1014,6 +1191,11 @@ class TimetableSolverService:
             curso_nivel = curso.nivel if curso else "General"
             cursos_ids = [curso.id] if curso else []
             profesores_nombres = []
+
+            if h.tipo_actividad == "CONSEJO_PROFESORES":
+                curso_nombre = "Consejo de Profesores (Solo Docentes)"
+                curso_nivel = "General"
+                cursos_ids = []
 
             if bnd:
                 curso_nombre = " y ".join([c.nombre for c in bnd.cursos])
@@ -1051,9 +1233,14 @@ class TimetableSolverService:
             key=lambda item: (orden_dias.get(item["dia"], 99), orden_bloques.get(item["bloque"], 99))
         )
 
+        msg_extra = ""
+        if cambios_jec:
+            msg_extra = f" Se completaron automáticamente {len(cambios_jec)} asignaciones JEC para llenar 100% de bloques hasta la salida."
+
         return {
             "status": status_str,
-            "message": f"Horario generado exitosamente ({status_str}) con Electivos, Colaborativos, Co-docencia, AR y Ley 20.903.",
+            "message": f"Horario generado exitosamente ({status_str}) con Electivos, Colaborativos, Co-docencia, AR y Ley 20.903.{msg_extra}",
+            "cambios_jec": cambios_jec,
             "total_bloques_programados": len(salida_detallada),
             "total_cargas": len(cargas) + len(bandas_electivas),
             "horarios": salida_detallada,

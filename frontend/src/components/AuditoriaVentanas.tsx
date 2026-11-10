@@ -32,12 +32,14 @@ const BLOQUES_DIURNOS = [
   'Bloque 10 Tarde (16:10 - 16:55)',
 ];
 
+export const BLOQUE_CONSEJO_PROFESORES = 'Consejo de Profesores (16:30 - 18:30)';
+
 const BLOQUES_EPJA = [
   'Bloque 11 EPJA (18:00 - 19:00)',
   'Bloque 12 EPJA (19:15 - 20:15)',
 ];
 
-const BLOQUES_ORDENADOS = [...BLOQUES_DIURNOS, ...BLOQUES_EPJA];
+const BLOQUES_ORDENADOS = [...BLOQUES_DIURNOS, BLOQUE_CONSEJO_PROFESORES, ...BLOQUES_EPJA];
 
 export interface DetalleDiaVentana {
   dia: string;
@@ -165,7 +167,14 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
 
         for (let i = minIdx; i <= maxIdx; i++) {
           if (!indicesOcupados.includes(i)) {
-            const esEpjaEspera = i >= 9 && maxIdx >= 10;
+            // Si es Martes y el bloque es Bloque 10 (idx 9) y el profesor tiene Consejo (idx 10),
+            // no es una ventana vacía sino el receso institucional de 20 min antes del Consejo de Profesores (16:30)
+            if (dia === 'Martes' && i === 9 && indicesOcupados.includes(10)) {
+              continue;
+            }
+
+            const tieneEpjaTarde = maxIdx >= 11 || actsDia.some((a) => a.bloque.includes('EPJA'));
+            const esEpjaEspera = i >= 9 && tieneEpjaTarde;
             if (esEpjaEspera) {
               tieneEpja = true;
             }
@@ -199,8 +208,9 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
       const diasTrabajados = detallesDias.filter((d) => d.totalBloquesClase > 0).length;
       const diasLibres = 5 - diasTrabajados;
 
-      const beneficioActivo = prof.beneficio_epja_ingreso_tardio !== false;
-      const esDocenteEpja = tieneEpja || prof.jornada_laboral === 'VESPERTINA' || itemsDocente.some((h) => h.bloque.includes('EPJA'));
+      const beneficioActivo = prof.beneficio_epja_ingreso_tardio === true;
+      const tieneClasesEpjaReal = prof.jornada_laboral === 'VESPERTINA' || itemsDocente.some((h) => h.bloque.includes('EPJA'));
+      const esDocenteEpja = beneficioActivo || tieneClasesEpjaReal;
       // Ingreso tardío respetado: en ningún día inicia a primera hora (Bloque 1 o 2: 08:00 a 09:30)
       const ingresoTardioRespetado = esDocenteEpja && minIdxGlobal >= 2;
       const primerIngresoStr = minIdxGlobal < 999 ? BLOQUES_ORDENADOS[minIdxGlobal]?.split('(')[0].trim() : '—';
@@ -208,13 +218,13 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
       // Cálculo de Puntuación de Confort Docente (100 puntos base)
       let score = 100;
       score -= totalVentanas * 6; // cada bloque de ventana resta 6 pts
-      if (tieneEpja && !ingresoTardioRespetado) score -= 25; // espera tardía a EPJA sin beneficio de entrada tardía resta 25 pts
-      else if (tieneEpja && ingresoTardioRespetado) score -= 10; // si entra tarde, la penalización es mucho menor
+      if (tieneClasesEpjaReal && !ingresoTardioRespetado) score -= 25; // espera tardía a EPJA sin beneficio de entrada tardía resta 25 pts
+      else if (esDocenteEpja && ingresoTardioRespetado) score -= 5;
       if (maxVentanasDia >= 3) score -= 12; // tener 3+ ventanas en un solo día penaliza
       if (score < 10) score = 10;
 
       let nivel: 'optimo' | 'moderado' | 'critico' = 'optimo';
-      if (score < 65 || totalVentanas >= 4 || (tieneEpja && !ingresoTardioRespetado)) {
+      if (score < 65 || totalVentanas >= 4 || (tieneClasesEpjaReal && !ingresoTardioRespetado)) {
         nivel = 'critico';
       } else if (score < 85 || totalVentanas >= 2) {
         nivel = 'moderado';
@@ -225,9 +235,9 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
       if (esDocenteEpja) {
         if (ingresoTardioRespetado) {
           sugerencias.push(
-            `✨ Beneficio EPJA Aplicado: Entrada tardía respetada (Inicia en ${primerIngresoStr}). No tiene clases a primera hora (08:00 AM), protegiendo sus mañanas.`
+            `✨ Entrada tardía aplicada: Inicia en ${primerIngresoStr}. No tiene clases a primera hora (08:00 AM).`
           );
-        } else if (minIdxGlobal < 2) {
+        } else if (tieneClasesEpjaReal && minIdxGlobal < 2) {
           sugerencias.push(
             '⚠️ Alerta EPJA: El docente tiene clases a primera hora (08:00 AM) y también turno vespertino/EPJA. Se recomienda activar el Beneficio de Entrada Tardía para empalmar sus electivos en la tarde.'
           );

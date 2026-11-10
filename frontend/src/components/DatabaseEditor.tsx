@@ -199,7 +199,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
           minutos_trabajo_pedagogico: p.minutos_trabajo_pedagogico ?? Number(p.horas_trabajo_pedagogico || 0) * 60,
           minutos_colaborativo_pie: p.minutos_colaborativo_pie ?? 0,
           minutos_recreo: p.minutos_recreo ?? 170,
-          beneficio_epja_ingreso_tardio: p.beneficio_epja_ingreso_tardio !== false,
+          beneficio_epja_ingreso_tardio: p.beneficio_epja_ingreso_tardio === true,
           jornada_laboral: p.jornada_laboral || 'COMPLETA',
           bloques_no_disponibles: p.bloques_no_disponibles || null,
         }),
@@ -243,7 +243,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
           horas_coordinacion: 2,
           horas_atencion_apoderados: 1,
           horas_trabajo_pedagogico: 3,
-          beneficio_epja_ingreso_tardio: true,
+          beneficio_epja_ingreso_tardio: false,
           jornada_laboral: 'COMPLETA',
           bloques_no_disponibles: null,
         }),
@@ -1182,6 +1182,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                   <th className="p-2.5 border-b text-center bg-teal-50 text-teal-900 border-r border-teal-100">Trab. Pedagógico</th>
                   <th className="p-2.5 border-b text-center bg-sky-50 text-sky-900 border-r border-sky-100">Colaborativo PIE</th>
                   <th className="p-2.5 border-b text-center bg-emerald-50 text-emerald-900 border-r border-emerald-100">Recreo</th>
+                  <th className="p-2.5 border-b text-center bg-amber-50 text-amber-900 border-r border-amber-100" title="Activa entrada tardía (evita clases 08:00 a 09:30) para docentes con EPJA/Vespertina">EPJA Tardía</th>
                   <th className="p-2.5 border-b text-center bg-slate-100 border-r border-slate-200">Total / Estado</th>
                   <th className="p-2.5 border-b text-right bg-slate-100">Acciones</th>
                 </tr>
@@ -1366,6 +1367,21 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                             )
                           )
                         )}
+                      </td>
+                      <td className="p-2 text-center bg-amber-50/40 border-r border-amber-100/70" title="Activar beneficio de entrada tardía EPJA">
+                        <input
+                          type="checkbox"
+                          checked={p.beneficio_epja_ingreso_tardio === true}
+                          onChange={(e) => {
+                            const val = e.target.checked;
+                            setProfesores((prev) =>
+                              prev.map((item) =>
+                                item.id === p.id ? { ...item, beneficio_epja_ingreso_tardio: val } : item
+                              )
+                            );
+                          }}
+                          className="rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
+                        />
                       </td>
                       <td className="p-2 text-center">
                         <span

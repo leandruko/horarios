@@ -297,7 +297,7 @@ def crear_profesor(profesor: schemas.ProfesorCreate, db: Session = Depends(get_d
         minutos_recreo=profesor.minutos_recreo if profesor.minutos_recreo is not None else 170,
         jornada_laboral=profesor.jornada_laboral or "COMPLETA",
         bloques_no_disponibles=profesor.bloques_no_disponibles,
-        beneficio_epja_ingreso_tardio=profesor.beneficio_epja_ingreso_tardio if profesor.beneficio_epja_ingreso_tardio is not None else True,
+        beneficio_epja_ingreso_tardio=profesor.beneficio_epja_ingreso_tardio if profesor.beneficio_epja_ingreso_tardio is not None else False,
     )
     db.add(db_profesor)
     db.commit()
@@ -371,11 +371,8 @@ def actualizar_profesor(
 
     prof.jornada_laboral = profesor_in.jornada_laboral or "COMPLETA"
     prof.bloques_no_disponibles = profesor_in.bloques_no_disponibles
-    prof.beneficio_epja_ingreso_tardio = (
-        profesor_in.beneficio_epja_ingreso_tardio
-        if profesor_in.beneficio_epja_ingreso_tardio is not None
-        else True
-    )
+    if profesor_in.beneficio_epja_ingreso_tardio is not None:
+        prof.beneficio_epja_ingreso_tardio = profesor_in.beneficio_epja_ingreso_tardio
     db.commit()
     db.refresh(prof)
     return enriquecer_profesor(prof, db)
@@ -1048,7 +1045,7 @@ def auto_ajustar_y_generar(db: Session = Depends(get_db)):
         auto_rellenar_horas_profesor(p, db)
     db.commit()
 
-    resultado = solver_service.resolver_y_guardar(max_time_seconds=30)
+    resultado = solver_service.resolver_y_guardar(max_time_seconds=15)
     if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1068,13 +1065,15 @@ def auto_ajustar_y_generar(db: Session = Depends(get_db)):
     response_model=schemas.GenerarHorarioResponse,
     tags=["Motor de Horarios"],
 )
-def generar_horario(db: Session = Depends(get_db)):
+def generar_horario(auto_completar_jec: bool = True, db: Session = Depends(get_db)):
     """
     Ejecuta el solver de programación por restricciones (Google OR-Tools CP-SAT)
     con el modelo integral para Básica, Media y EPJA.
+    Si auto_completar_jec=True, completa automáticamente cualquier déficit de horas
+    para que ningún alumno tenga bloques vacíos antes de su hora oficial de salida.
     """
     solver_service = TimetableSolverService(db=db)
-    resultado = solver_service.resolver_y_guardar(max_time_seconds=30)
+    resultado = solver_service.resolver_y_guardar(max_time_seconds=15, auto_completar_jec=auto_completar_jec)
 
     if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
         raise HTTPException(
@@ -1083,6 +1082,29 @@ def generar_horario(db: Session = Depends(get_db)):
         )
 
     return resultado
+
+
+@app.post(
+    "/cursos/completar-cargas-jec",
+    tags=["Cursos"],
+)
+def completar_cargas_jec(db: Session = Depends(get_db)):
+    """
+    Completa automáticamente los bloques faltantes de cada curso con sus talleres JEC
+    y refuerzos pedagógicos asignados al profesor jefe, alcanzando el 100% de la capacidad
+    semanal hasta la hora oficial de salida.
+    """
+    solver_service = TimetableSolverService(db=db)
+    cambios = solver_service.completar_cargas_jec_automaticas()
+    return {
+        "status": "SUCCESS",
+        "message": (
+            f"Se completaron las cargas JEC de los cursos ({len(cambios)} asignaciones añadidas)."
+            if cambios
+            else "Todos los cursos ya cuentan con el 100% de sus bloques completos hasta la hora de salida."
+        ),
+        "cambios": cambios,
+    }
 
 
 @app.get(
@@ -1126,6 +1148,11 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
         curso_nivel = curso.nivel if curso else "General"
         cursos_ids = [curso.id] if curso else []
         profesores_nombres = []
+
+        if h.tipo_actividad == "CONSEJO_PROFESORES":
+            curso_nombre = "Consejo de Profesores (Solo Docentes)"
+            curso_nivel = "General"
+            cursos_ids = []
 
         if bnd:
             curso_nombre = " y ".join([c.nombre for c in bnd.cursos])
@@ -1352,19 +1379,22 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
     # 5. Cargas Académicas exactas por curso según cursos.md
     cargas_list = [
         # --- PARVULARIA ---
-        # Kínder (Mañana)
+        # Kínder (Mañana - 30 bloques de 45m -> 6 blq Lun-Vie 13:10)
         {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 6, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
         {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 5, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
         {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Taller de Autonomía y Hábitos Infantiles", "bloques_totales": 8, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Psicomotricidad Parvularia", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
 
-        # Pre-Kínder (Tarde)
+        # Pre-Kínder (Tarde - 20 bloques de 45m -> 4 blq Lun-Vie 16:55)
         {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
         {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
         {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Taller de Juego y Psicomotricidad Infantil", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
 
         # --- 1° BÁSICO (30 bloques de 45m = 22h 30m -> 6 blq Lun-Jue 13:10 y 6 blq Vie 13:00) ---
         {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": PIE_CASTEL, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},

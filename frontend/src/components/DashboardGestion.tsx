@@ -339,7 +339,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       tipo: p.tipo,
       jornada_laboral: (p.jornada_laboral as any) || 'COMPLETA',
       bloques_no_disponibles: p.bloques_no_disponibles || '',
-      beneficio_epja_ingreso_tardio: p.beneficio_epja_ingreso_tardio !== false,
+      beneficio_epja_ingreso_tardio: p.beneficio_epja_ingreso_tardio === true,
       horas_contrato: p.horas_contrato ?? 38,
       minutos_lectivos_manual: p.minutos_lectivos_manual ?? null,
       minutos_ley_20903: p.minutos_ley_20903 ?? (p.horas_ley_20903 || 0) * MINUTOS_POR_BLOQUE,
@@ -678,6 +678,23 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
     }
   };
 
+  const handleCompletarJec = async () => {
+    try {
+      const res = await fetch(`${apiBaseUrl}/cursos/completar-cargas-jec`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Error al completar cargas JEC');
+      setAlerta({
+        tipo: 'exito',
+        mensaje: data.message,
+      });
+      await cargarTodo();
+    } catch (err: any) {
+      setAlerta({ tipo: 'error', mensaje: err.message || 'Error al completar cargas JEC' });
+    }
+  };
+
   return (
     <div className="w-full max-w-7xl mx-auto p-4 md:p-6 space-y-6">
       {/* Banner Superior & Métricas */}
@@ -696,6 +713,16 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={handleCompletarJec}
+              disabled={isLoading || cargandoDatos}
+              className="flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 active:scale-95 rounded-xl border border-emerald-300 transition-all disabled:opacity-50"
+              title="Completa las cargas horarias de cada curso con talleres JEC hasta la salida oficial"
+            >
+              <span>⚡</span>
+              <span>Llenar Horas JEC hasta Salida</span>
+            </button>
+
             <button
               onClick={onSeedDemo}
               disabled={isLoading || cargandoDatos}
@@ -1729,7 +1756,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] text-amber-900 font-semibold mb-0.5">Coordinación</label>
+                    <label className="block text-[10px] text-amber-900 font-semibold mb-0.5" title="Consejo de Profesores / Coordinación">Consejo / Coord.</label>
                     <input
                       type="number"
                       min={0}
@@ -2019,7 +2046,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                       ? '🌙 Vespertina'
                                       : '☀️ Completa'}
                               </span>
-                              {p.beneficio_epja_ingreso_tardio !== false && (
+                              {p.beneficio_epja_ingreso_tardio === true && (
                                 <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
                                   ✨ Entrada Tardía
                                 </span>
@@ -2169,7 +2196,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 (val) => setEditProfForm({ ...editProfForm, minutos_ley_20903: val })
                               )}
                               {renderFilaInputHM(
-                                'REUNIÓN DE COORDINACIÓN',
+                                'CONSEJO DE PROFESORES / COORDINACIÓN',
                                 editProfForm.minutos_coordinacion,
                                 (val) => setEditProfForm({ ...editProfForm, minutos_coordinacion: val })
                               )}
@@ -2278,7 +2305,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                               </td>
                             </tr>
                             <tr>
-                              <td className="py-1.5 px-2.5 font-medium text-slate-800">REUNIÓN DE COORDINACIÓN</td>
+                              <td className="py-1.5 px-2.5 font-medium text-slate-800">CONSEJO DE PROFESORES / COORDINACIÓN</td>
                               <td className="py-1.5 px-2.5 text-right font-semibold text-slate-900">
                                 {formatearMinutos(minCoordVista)}
                               </td>
