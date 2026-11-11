@@ -6,6 +6,7 @@ import HorarioGrid from '../components/HorarioGrid';
 import DashboardGestion from '../components/DashboardGestion';
 import DatabaseEditor from '../components/DatabaseEditor';
 import AuditoriaVentanas from '../components/AuditoriaVentanas';
+import AuditoriaNormativa from '../components/AuditoriaNormativa';
 import { GenerarHorarioResponse } from '../types/horario';
 
 // En local usa el proxy relativo /api-backend si no está definido NEXT_PUBLIC_API_BASE
@@ -13,8 +14,8 @@ import { GenerarHorarioResponse } from '../types/horario';
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api-backend';
 
 export default function Home() {
-  // Vista principal: 'dashboard' (entrada de datos), 'editor' (planilla BD), 'horario' (grilla generada) o 'ventanas' (auditoría de confort)
-  const [vista, setVista] = useState<'dashboard' | 'editor' | 'horario' | 'ventanas'>('dashboard');
+  // Vista principal: 'dashboard' (entrada de datos), 'editor' (planilla BD), 'horario' (grilla generada), 'ventanas' (auditoría de confort) o 'normativa' (cumplimiento MINEDUC)
+  const [vista, setVista] = useState<'dashboard' | 'editor' | 'horario' | 'ventanas' | 'normativa'>('dashboard');
 
   const [data, setData] = useState<GenerarHorarioResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -139,6 +140,61 @@ export default function Home() {
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  // Ejecutar optimización profunda de 60 segundos evaluando miles de combinaciones
+  const handleGenerarHorarioProfundo = async () => {
+    const toastId = toast.loading('Iniciando exploración profunda de combinaciones (1 minuto)...');
+    try {
+      setLoading(true);
+
+      const res = await fetch(`${API_BASE}/generar-horario-async?segundos=60`, {
+        method: 'POST',
+      });
+
+      if (!res.ok) {
+        throw new Error('No se pudo iniciar la optimización asíncrona.');
+      }
+
+      const { job_id } = await res.json();
+      const startTime = Date.now();
+
+      // Polling cada 2 segundos mostrando avance en tiempo real
+      await new Promise<void>((resolve, reject) => {
+        const interval = setInterval(async () => {
+          try {
+            const statusRes = await fetch(`${API_BASE}/generar-horario-status/${job_id}`);
+            if (!statusRes.ok) return;
+            const statusJson = await statusRes.json();
+
+            const transcurridos = Math.min(60, Math.floor((Date.now() - startTime) / 1000));
+            toast.loading(`Explorando miles de combinaciones con OR-Tools... (${transcurridos}s / 60s)`, { id: toastId });
+
+            if (statusJson.estado === 'COMPLETED') {
+              clearInterval(interval);
+              setData(statusJson.resultado);
+              toast.success('¡Optimización profunda completada! Se evaluaron miles de combinaciones alcanzando máxima compactación.', {
+                id: toastId,
+                duration: 5500,
+              });
+              setLoading(false);
+              setVista('horario');
+              resolve();
+            } else if (statusJson.estado === 'ERROR') {
+              clearInterval(interval);
+              setLoading(false);
+              toast.error(statusJson.error || 'Error durante la optimización.', { id: toastId });
+              reject(new Error(statusJson.error));
+            }
+          } catch {
+            // Reintentar en siguiente ciclo
+          }
+        }, 2000);
+      });
+    } catch (err: any) {
+      setLoading(false);
+      toast.error(err.message || 'Error al conectar con el optimizador.', { id: toastId });
     }
   };
 
@@ -304,6 +360,16 @@ export default function Home() {
             >
               <span>🧘 Confort & Ventanas</span>
             </button>
+
+            <button
+              onClick={() => setVista('normativa')}
+              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${vista === 'normativa'
+                ? 'bg-white text-emerald-700 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
+            >
+              <span>🏛️ Normativa MINEDUC</span>
+            </button>
           </div>
         </div>
       </header>
@@ -314,6 +380,7 @@ export default function Home() {
           <DashboardGestion
             apiBaseUrl={API_BASE}
             onGenerarHorarioYVer={handleGenerarHorario}
+            onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
             onSeedDemo={handleSeedDemo}
             isLoading={loading}
           />
@@ -328,13 +395,21 @@ export default function Home() {
             data={data}
             isLoading={loading}
             onGenerarHorario={handleGenerarHorario}
+            onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
             onSeedDemo={handleSeedDemo}
             apiBaseUrl={API_BASE}
             onVerAuditoriaVentanas={() => setVista('ventanas')}
+            onRecargar={fetchHorarios}
           />
-        ) : (
+        ) : vista === 'ventanas' ? (
           <AuditoriaVentanas
             data={data}
+            apiBaseUrl={API_BASE}
+            onIrAGrilla={() => setVista('horario')}
+            onRecargar={fetchHorarios}
+          />
+        ) : (
+          <AuditoriaNormativa
             apiBaseUrl={API_BASE}
             onIrAGrilla={() => setVista('horario')}
           />

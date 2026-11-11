@@ -20,6 +20,7 @@ import {
 interface DashboardGestionProps {
   apiBaseUrl?: string;
   onGenerarHorarioYVer: () => void;
+  onGenerarHorarioProfundo?: () => void;
   onSeedDemo: () => Promise<void>;
   isLoading?: boolean;
 }
@@ -27,6 +28,7 @@ interface DashboardGestionProps {
 export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   apiBaseUrl = '/api-backend',
   onGenerarHorarioYVer,
+  onGenerarHorarioProfundo,
   onSeedDemo,
   isLoading = false,
 }) => {
@@ -736,10 +738,21 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
             <button
               onClick={onGenerarHorarioYVer}
               disabled={isLoading || cargandoDatos}
-              className="flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 active:scale-95 rounded-xl shadow-md transition-all disabled:opacity-50"
+              className="flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 active:scale-95 rounded-xl shadow-xs transition-all disabled:opacity-50"
+              title="Generación estándar rápida evaluando combinaciones en ~20 segundos"
             >
-              <span>🚀</span>
-              <span>{isLoading ? 'Optimizando...' : 'Resolver Horario con OR-Tools'}</span>
+              <span>⚡</span>
+              <span>Resolver Rápido (20s)</span>
+            </button>
+
+            <button
+              onClick={onGenerarHorarioProfundo || onGenerarHorarioYVer}
+              disabled={isLoading || cargandoDatos}
+              className="flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-700 hover:to-pink-700 active:scale-95 rounded-xl shadow-md transition-all disabled:opacity-50"
+              title="Exploración profunda de 60 segundos con 8 hilos en paralelo: evalúa miles de combinaciones para compactar al máximo y minimizar ventanas"
+            >
+              <span>✨</span>
+              <span>{isLoading ? 'Optimizando combinaciones...' : '🌟 Optimización Profunda (1 min)'}</span>
             </button>
           </div>
         </div>

@@ -351,6 +351,153 @@ class TimetableSolverService:
             self.db.commit()
         return cambios
 
+    def compactar_ventanas_profesor(self, profesor_id: int) -> Dict[str, Any]:
+        """
+        Ajusta y compacta individualmente el horario de un docente cerrando sus ventanas
+        internas mediante reubicación inteligente de sus horas no lectivas (Ley 20.903, Trabajo Pedagógico
+        y Atención de Apoderados) hacia los huecos vacíos de su jornada, asegurando que no se abran
+        nuevas ventanas en el proceso.
+        """
+        prof = self.db.query(Profesor).filter(Profesor.id == profesor_id).first()
+        if not prof:
+            return {"status": "ERROR", "message": "Docente no encontrado.", "ventanas_cerradas": 0}
+
+        horarios_prof = self.db.query(HorarioGenerado).filter(
+            (HorarioGenerado.profesor_id == profesor_id) | (HorarioGenerado.profesor_pie_id == profesor_id)
+        ).all()
+
+        ocupados = {(h.dia, h.bloque) for h in horarios_prof}
+
+        ventanas: List[Tuple[str, str]] = []
+        for d in self.dias:
+            acts = [h for h in horarios_prof if h.dia == d and h.bloque in BLOQUES_DIURNOS]
+            if not acts:
+                continue
+            idxs = [BLOQUES_DIURNOS.index(h.bloque) for h in acts]
+            for i in range(min(idxs), max(idxs)):
+                if i not in idxs:
+                    if d == "Martes" and i == 9:
+                        continue  # Pausa institucional antes del Consejo
+                    ventanas.append((d, BLOQUES_DIURNOS[i]))
+
+        if not ventanas:
+            return {
+                "status": "SUCCESS",
+                "message": f"El docente {prof.nombre} no presenta ventanas en su horario.",
+                "ventanas_cerradas": 0,
+            }
+
+        # Actividades no lectivas de este profesor que pueden reubicarse
+        movibles = [
+            h for h in horarios_prof
+            if h.profesor_id == profesor_id and h.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS")
+        ]
+
+        bloques_excluidos = set()
+        if getattr(prof, "bloques_no_disponibles", None):
+            for item in prof.bloques_no_disponibles.split(","):
+                if "|" in item:
+                    d_exc, b_exc = item.split("|", 1)
+                    bloques_excluidos.add((d_exc.strip(), b_exc.strip()))
+
+        cerradas = 0
+        cambios = []
+
+        for d_v, b_v in ventanas:
+            if (d_v, b_v) in ocupados:
+                continue
+            if any(d_v == d_exc and (b_v.startswith(b_exc + " ") or b_v.startswith(b_exc + "(") or b_v.split("(")[0].strip() == b_exc) for (d_exc, b_exc) in bloques_excluidos):
+                continue
+
+            idx_v = BLOQUES_DIURNOS.index(b_v)
+
+            # Buscar el mejor candidato no lectivo que no genere nuevos huecos
+            candidatos_evaluados = []
+            for h in movibles:
+                if (h.dia, h.bloque) == (d_v, b_v):
+                    continue
+                if h.bloque not in BLOQUES_DIURNOS:
+                    continue
+
+                idx_orig = BLOQUES_DIURNOS.index(h.bloque)
+
+                if h.dia != d_v:
+                    # En otro día: comprobar si al quitar h queda 100% continuo o libre
+                    restantes = [
+                        BLOQUES_DIURNOS.index(x.bloque)
+                        for x in horarios_prof
+                        if x.dia == h.dia and x.bloque in BLOQUES_DIURNOS and x != h
+                    ]
+                    if not restantes:
+                        score = 100  # Día queda libre
+                    elif max(restantes) - min(restantes) + 1 == len(restantes):
+                        score = 80   # Día queda continuo sin ventanas
+                    else:
+                        score = -10  # Crearía nuevo hueco en el día de origen
+                else:
+                    # Mismo día: mover desde un extremo (por ejemplo Bloque 8 o 9) para cerrar un hueco interno anterior
+                    restantes = [
+                        BLOQUES_DIURNOS.index(x.bloque)
+                        for x in horarios_prof
+                        if x.dia == d_v and x.bloque in BLOQUES_DIURNOS and x != h
+                    ]
+                    if restantes and (idx_orig == max(restantes) + 1 or idx_orig >= max(restantes) or idx_orig <= min(restantes)):
+                        score = 70
+                    else:
+                        score = -10
+
+                if score > 0:
+                    candidatos_evaluados.append((score, h))
+
+            candidatos_evaluados.sort(key=lambda x: x[0], reverse=True)
+
+            if candidatos_evaluados:
+                _, candidato = candidatos_evaluados[0]
+                ant_dia, ant_bloque = candidato.dia, candidato.bloque
+                candidato.dia = d_v
+                candidato.bloque = b_v
+                ocupados.discard((ant_dia, ant_bloque))
+                ocupados.add((d_v, b_v))
+                movibles.remove(candidato)
+                cerradas += 1
+                cambios.append(f"Se movió '{candidato.titulo}' de {ant_dia} {ant_bloque.split('(')[0].strip()} a {d_v} {b_v.split('(')[0].strip()}")
+
+        if cerradas > 0:
+            self.db.commit()
+
+        return {
+            "status": "SUCCESS",
+            "message": f"Se cerraron exitosamente {cerradas} ventana(s) en el horario de {prof.nombre}." if cerradas > 0 else f"No fue posible cerrar ventanas adicionales sin afectar otros bloques de {prof.nombre}.",
+            "ventanas_cerradas": cerradas,
+            "cambios": cambios,
+        }
+
+    def compactar_ventanas_todos(self) -> Dict[str, Any]:
+        """
+        Ajusta y compacta las ventanas de todos los docentes del colegio de forma automática.
+        """
+        profesores = self.db.query(Profesor).all()
+        total_cerradas = 0
+        detalles = []
+        for p in profesores:
+            res = self.compactar_ventanas_profesor(p.id)
+            c = res.get("ventanas_cerradas", 0)
+            if c > 0:
+                total_cerradas += c
+                detalles.append({
+                    "profesor_id": p.id,
+                    "profesor_nombre": p.nombre,
+                    "ventanas_cerradas": c,
+                    "cambios": res.get("cambios", []),
+                })
+        return {
+            "status": "SUCCESS",
+            "message": f"Se cerraron {total_cerradas} ventanas en total en la planta docente.",
+            "total_ventanas_cerradas": total_cerradas,
+            "docentes_ajustados": len(detalles),
+            "detalles": detalles,
+        }
+
     def completar_cargas_jec_automaticas(self) -> List[str]:
         """
         Completa las cargas académicas faltantes de cada curso hasta alcanzar su capacidad
@@ -550,21 +697,63 @@ class TimetableSolverService:
                     sum(X_co[(c.id, d, b)] for d in self.dias for b in self.get_bloques_curso_dia(c.curso, d)) == co_doc
                 )
 
-        # 2. Bandas Electivas (3° y 4° Medio)
+        # 2. Bandas Electivas (3° y 4° Medio) - BLOQUES DOBLES CONTINUOS OBLIGATORIOS
+        # Todos los electivos deben impartirse en bloques continuos (90 min), nunca bloques sueltos ni separados
+        pares_consecutivos_base = [
+            ("Bloque 1 (08:00 - 08:45)", "Bloque 2 (08:45 - 09:30)"),
+            ("Bloque 3 (09:50 - 10:35)", "Bloque 4 (10:35 - 11:20)"),
+            ("Bloque 5 (11:40 - 12:25)", "Bloque 6 (12:25 - 13:10)"),
+            ("Bloque 7 (13:55 - 14:40)", "Bloque 8 (14:40 - 15:25)"),
+            ("Bloque 8 (14:40 - 15:25)", "Bloque 9 (15:25 - 16:10)"),
+        ]
+
+        W_par_banda: Dict[Tuple[int, str, int], cp_model.IntVar] = {}
+
         for bnd in bandas_electivas:
-            model.Add(
-                sum(Z_banda[(bnd.id, d, b)] for d in self.dias for b in self.bloques_diurnos) == bnd.bloques_semanales
-            )
-            # Restringir a los bloques permitidos de Media según día (Lun-Jue Bloques 1 a 9; Viernes Bloques 1 a 6) y máx 2 bloques por día por banda
-            max_diario = 2 if (bnd.bloques_semanales or 6) <= 10 else 3
+            total_blq = bnd.bloques_semanales or 6
+            es_par = (total_blq % 2 == 0)
+            pares_necesarios = total_blq // 2
+            pares_banda_semana = []
+
             for d in self.dias:
                 bloques_permitidos_banda = BLOQUES_MANANA if d == "Viernes" else BLOQUES_COMPLETA
+                pares_validos_dia = [
+                    (idx, p)
+                    for idx, p in enumerate(pares_consecutivos_base)
+                    if p[0] in bloques_permitidos_banda and p[1] in bloques_permitidos_banda
+                ]
+
+                pares_dia_vars = []
+                for p_idx, (b1, b2) in pares_validos_dia:
+                    v_par = model.NewBoolVar(f"w_par_bnd{bnd.id}_{d}_{p_idx}")
+                    W_par_banda[(bnd.id, d, p_idx)] = v_par
+                    pares_dia_vars.append((p_idx, b1, b2, v_par))
+                    pares_banda_semana.append(v_par)
+
+                # Máximo 1 sesión doble (par continuo) por día para esta banda
+                model.Add(sum(v for _, _, _, v in pares_dia_vars) <= 1)
+
+                if es_par:
+                    # Vinculación estricta: cada bloque individual activo DEBE ser parte del par seleccionado
+                    for b in self.bloques_diurnos:
+                        vars_que_contienen_b = [v for _, b1, b2, v in pares_dia_vars if b in (b1, b2)]
+                        if vars_que_contienen_b:
+                            model.Add(Z_banda[(bnd.id, d, b)] == sum(vars_que_contienen_b))
+                        else:
+                            model.Add(Z_banda[(bnd.id, d, b)] == 0)
+                else:
+                    model.Add(sum(Z_banda[(bnd.id, d, b)] for b in self.bloques_diurnos) <= 2)
+                    for b in self.bloques_diurnos:
+                        if b not in bloques_permitidos_banda:
+                            model.Add(Z_banda[(bnd.id, d, b)] == 0)
+
+            if es_par:
+                # La cantidad semanal de pares debe ser exactamente la requerida (ej: 3 pares = 6 bloques)
+                model.Add(sum(pares_banda_semana) == pares_necesarios)
+            else:
                 model.Add(
-                    sum(Z_banda[(bnd.id, d, b)] for b in self.bloques_diurnos) <= max_diario
+                    sum(Z_banda[(bnd.id, d, b)] for d in self.dias for b in self.bloques_diurnos) == total_blq
                 )
-                for b in self.bloques_diurnos:
-                    if b not in bloques_permitidos_banda:
-                        model.Add(Z_banda[(bnd.id, d, b)] == 0)
 
         # =====================================================================
         # RESTRICCIONES DE AULA DE CURSO, COMPACTACIÓN (SIN VENTANAS) Y EQUILIBRIO DIARIO
@@ -722,13 +911,6 @@ class TimetableSolverService:
         }
 
         # 1. Ubicación preferida y bloques dobles consecutivos para Bandas Electivas
-        pares_consecutivos = [
-            ("Bloque 1 (08:00 - 08:45)", "Bloque 2 (08:45 - 09:30)"),
-            ("Bloque 3 (09:50 - 10:35)", "Bloque 4 (10:35 - 11:20)"),
-            ("Bloque 5 (11:40 - 12:25)", "Bloque 6 (12:25 - 13:10)"),
-            ("Bloque 7 (13:55 - 14:40)", "Bloque 8 (14:40 - 15:25)"),
-            ("Bloque 8 (14:40 - 15:25)", "Bloque 9 (15:25 - 16:10)"),
-        ]
         for bnd in bandas_electivas:
             banda_tiene_prof_tarde = any(it.profesor_id in profs_ingreso_tardio_ids for it in bnd.items)
 
@@ -755,12 +937,6 @@ class TimetableSolverService:
                         else:
                             penalizaciones.append(var * 5)
 
-                # Incentivar que los bloques del electivo vayan en pares consecutivos (90 min)
-                for idx_par, (b1, b2) in enumerate(pares_consecutivos):
-                    if (bnd.id, d, b1) in Z_banda and (bnd.id, d, b2) in Z_banda:
-                        par_var = model.NewBoolVar(f"par_bnd{bnd.id}_{d}_{idx_par}")
-                        model.AddBoolAnd([Z_banda[(bnd.id, d, b1)], Z_banda[(bnd.id, d, b2)]]).OnlyEnforceIf(par_var)
-                        recompensas.append(par_var * 12)
 
         # 1.1 Confort docente: Compactación de clases continuas por día y entrada tardía
         for p in profesores:
@@ -789,6 +965,41 @@ class TimetableSolverService:
                         juntos_doc = model.NewBoolVar(f"juntos_doc_p{p.id}_{d}_{i}")
                         model.Add(v1 + v2 >= 2 * juntos_doc)
                         recompensas.append(juntos_doc * 16)
+
+                # Penalizar severamente ventanas internas (huecos vacíos entre la primera y última clase del día)
+                for i in range(1, len(act_vars_dia) - 1):
+                    prev_vars = [v for (_, v) in act_vars_dia[:i] if v is not None]
+                    post_vars = [v for (_, v) in act_vars_dia[i + 1:] if v is not None]
+                    _, v_curr = act_vars_dia[i]
+                    if prev_vars and post_vars:
+                        tiene_prev = model.NewBoolVar(f"prev_p{p.id}_{d}_{i}")
+                        tiene_post = model.NewBoolVar(f"post_p{p.id}_{d}_{i}")
+                        model.AddMaxEquality(tiene_prev, prev_vars)
+                        model.AddMaxEquality(tiene_post, post_vars)
+                        es_hueco = model.NewBoolVar(f"hueco_p{p.id}_{d}_{i}")
+                        if v_curr is not None:
+                            model.Add(es_hueco >= tiene_prev + tiene_post - 1 - v_curr)
+                        else:
+                            model.Add(es_hueco >= tiene_prev + tiene_post - 1)
+                        penalizaciones.append(es_hueco * 75)
+
+                # Concentración de jornada: evitar que el docente asista solo por 1 o 2 bloques
+                # Premiar días libres completos y penalizar días con menos de 3 bloques cuando asiste
+                vars_doc_dia = [v for (b, v) in act_vars_dia if v is not None]
+                if vars_doc_dia:
+                    total_dia = sum(vars_doc_dia)
+                    dia_activo = model.NewBoolVar(f"dia_activo_p{p.id}_{d}")
+                    model.Add(total_dia >= 1).OnlyEnforceIf(dia_activo)
+                    model.Add(total_dia == 0).OnlyEnforceIf(dia_activo.Not())
+
+                    # Recompensa por día libre completo
+                    recompensas.append(dia_activo.Not() * 30)
+
+                    # Penalizar días con solo 1 o 2 bloques si el docente asiste
+                    falta_para_tres = model.NewIntVar(0, 2, f"falta_3_p{p.id}_{d}")
+                    model.Add(falta_para_tres >= 3 - total_dia).OnlyEnforceIf(dia_activo)
+                    model.Add(falta_para_tres == 0).OnlyEnforceIf(dia_activo.Not())
+                    penalizaciones.append(falta_para_tres * 35)
 
         # 2. Distribuir materias regulares en máx 2 bloques por día y JUNTAR BLOQUES CONSECUTIVOS (ej. Matemática, Lenguaje)
         for c in cargas:
@@ -850,7 +1061,7 @@ class TimetableSolverService:
         # =====================================================================
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = float(max_time_seconds)
-        solver.parameters.num_search_workers = 4
+        solver.parameters.num_search_workers = 8
 
         solver_status = solver.Solve(model)
         status_str = solver.StatusName(solver_status)
@@ -985,8 +1196,30 @@ class TimetableSolverService:
             profs_en_grupo = grp.profesores
             asignados_grp = 0
 
+            # Ordenar slots priorizando aquellos que RELLENAN VENTANAS para los profesores del grupo colaborativo
+            def get_colab_slot_score(slot):
+                d_s, b_s = slot
+                score = 0
+                for prof_m in profs_en_grupo:
+                    acts_m = [bx for (dx, bx) in ocupados_por_prof[prof_m.id] if dx == d_s and bx in BLOQUES_DIURNOS]
+                    if acts_m:
+                        idxs = [BLOQUES_DIURNOS.index(bx) for bx in acts_m]
+                        min_i, max_i = min(idxs), max(idxs)
+                        b_idx = BLOQUES_DIURNOS.index(b_s)
+                        if min_i < b_idx < max_i:
+                            score += 6000  # ¡Cierra ventana interna existente de este profesor!
+                        elif b_idx == min_i - 1 or b_idx == max_i + 1:
+                            score += 1500  # Adyacente continuo
+                        else:
+                            score += 100
+                    else:
+                        score -= 500  # Evita hacer venir al docente en un día libre
+                return score
+
+            slots_ordenados_colab = sorted(slots_candidatos_colab, key=get_colab_slot_score, reverse=True)
+
             # Intento 1: slots donde TODOS los profesores del grupo estén libres
-            for d, b in slots_candidatos_colab:
+            for d, b in slots_ordenados_colab:
                 if asignados_grp >= blq_necesarios:
                     break
                 todos_libres = all((d, b) not in ocupados_por_prof[prof.id] for prof in profs_en_grupo)
@@ -1008,7 +1241,7 @@ class TimetableSolverService:
 
             # Intento 2 (fallback si tienen turnos distintos): quórum disponible
             if asignados_grp < blq_necesarios and len(profs_en_grupo) > 1:
-                for d, b in slots_candidatos_colab:
+                for d, b in slots_ordenados_colab:
                     if asignados_grp >= blq_necesarios:
                         break
                     libres = [prof for prof in profs_en_grupo if (d, b) not in ocupados_por_prof[prof.id]]
@@ -1140,6 +1373,10 @@ class TimetableSolverService:
                             elif idx == min_idx - 1 or idx == max_idx + 1:
                                 # ¡Adyacente continuo! No crea ventana
                                 score += 1500
+                                # Bono de consolidación: Si el profesor tiene solo 1 o 2 bloques en este día,
+                                # colocar sus horas no lectivas aquí convierte el día en una jornada productiva completa (3+ bloques)
+                                if len(idxs_ocupados) <= 2:
+                                    score += 800
                             elif idx < min_idx:
                                 dist = min_idx - idx
                                 score += 500 - dist * 120
@@ -1147,11 +1384,10 @@ class TimetableSolverService:
                                 dist = idx - max_idx
                                 score += 500 - dist * 100
                         else:
-                            # Día sin clases
-                            if es_tarde:
-                                score += (idx * 20)
-                            else:
-                                score += 50 - (idx * 10)
+                            # Día sin clases: PROTEGER EL DÍA LIBRE COMPLETO DEL PROFESOR.
+                            # Evita que el profesor deba asistir al colegio un día en que no tiene clases de aula,
+                            # a menos que todos sus días con clases estén completamente saturados.
+                            score -= 3000
 
                         if score > mejor_score:
                             mejor_score = score

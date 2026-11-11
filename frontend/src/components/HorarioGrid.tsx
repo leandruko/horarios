@@ -8,14 +8,17 @@ import {
   Profesor,
   formatearMinutos,
 } from '../types/horario';
+import ModalPerfilesHorario from './ModalPerfilesHorario';
 
 interface HorarioGridProps {
   data: GenerarHorarioResponse | null;
   isLoading?: boolean;
   onGenerarHorario?: () => void;
+  onGenerarHorarioProfundo?: () => void;
   onSeedDemo?: () => void;
   apiBaseUrl?: string;
   onVerAuditoriaVentanas?: () => void;
+  onRecargar?: () => void | Promise<void>;
 }
 
 const DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -46,9 +49,11 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   data,
   isLoading = false,
   onGenerarHorario,
+  onGenerarHorarioProfundo,
   onSeedDemo,
   apiBaseUrl = '/api-backend',
   onVerAuditoriaVentanas,
+  onRecargar,
 }) => {
   // Filtros
   const [nivelFiltro, setNivelFiltro] = useState<string>('todos');
@@ -60,12 +65,40 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
   // Estado del Modal de Impresión Selectiva
   const [mostrarModalImpresion, setMostrarModalImpresion] = useState<boolean>(false);
+  const [mostrarModalPerfiles, setMostrarModalPerfiles] = useState<boolean>(false);
   const [modoImpresion, setModoImpresion] = useState<'curso' | 'profesor'>('curso');
   const [busquedaImpresion, setBusquedaImpresion] = useState<string>('');
   const [cursosSeleccionadosImp, setCursosSeleccionadosImp] = useState<number[]>([]);
   const [profesoresSeleccionadosImp, setProfesoresSeleccionadosImp] = useState<number[]>([]);
   const [incluirDesgloseProf, setIncluirDesgloseProf] = useState<boolean>(true);
   const [profesoresCompletos, setProfesoresCompletos] = useState<Profesor[]>([]);
+  const [descargandoExcel, setDescargandoExcel] = useState<boolean>(false);
+
+  const handleDescargarExcel = async () => {
+    const toastId = toast.loading('Generando libro Excel institucional con todas las pestañas...');
+    try {
+      setDescargandoExcel(true);
+      const res = await fetch(`${apiBaseUrl}/exportar-excel`);
+      if (!res.ok) {
+        throw new Error('Error al generar el archivo Excel');
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const fechaStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      a.download = `Horarios_Oficiales_Colegio_A_Lafken_${fechaStr}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success('¡Excel oficial descargado exitosamente!', { id: toastId, duration: 4000 });
+    } catch (err: any) {
+      toast.error(err.message || 'Error al descargar el archivo Excel', { id: toastId });
+    } finally {
+      setDescargandoExcel(false);
+    }
+  };
 
   // Cargar datos completos de profesores (para el cuadro DESGLOSE CARGA HORARIA al imprimir)
   useEffect(() => {
@@ -1091,313 +1124,126 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
   return (
     <div className="w-full max-w-7xl mx-auto p-4 md:p-6 space-y-6">
-      {/* Encabezado y Métricas */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+      {/* 1. ENCABEZADO PRINCIPAL Y HERRAMIENTAS */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
+        {/* Fila Superior: Título, Estado del Solver y Botones de Generación */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
                 Grilla de Horarios Escolares
               </h1>
               {data?.status && (
                 <span
-                  className={`px-3 py-1 text-xs font-semibold rounded-full border ${data.status === 'OPTIMAL'
+                  className={`px-3 py-1 text-xs font-semibold rounded-full border ${
+                    data.status === 'OPTIMAL'
                       ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
                       : data.status === 'FEASIBLE'
-                        ? 'bg-blue-50 text-blue-700 border-blue-300'
-                        : 'bg-rose-50 text-rose-700 border-rose-300'
-                    }`}
+                      ? 'bg-blue-50 text-blue-700 border-blue-300'
+                      : 'bg-rose-50 text-rose-700 border-rose-300'
+                  }`}
                 >
                   OR-Tools: {data.status}
                 </span>
               )}
             </div>
-            <p className="text-sm text-slate-500 mt-1">
-              Generación con CP-SAT: Parvularia (Kínder Mañana / Pre-Kínder Tarde), Recreos y Almuerzo, Co-docencia sincrónica PIE, Aula de Recursos, Bandas Electivas (3°/4°), Colaborativo (Dec. 170) y Ley 20.903.
+            <p className="text-sm text-slate-500 mt-1 max-w-3xl">
+              Generación algorítmica con CP-SAT: Parvularia (Kínder / Pre-Kínder), Co-docencia PIE sincrónica, Aula de Recursos, Electivos simultáneos (3°/4°), Colaborativo Dec. 170 y Ley 20.903.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={() => setMostrarModalImpresion((prev) => !prev)}
-              disabled={!data?.horarios || data.horarios.length === 0}
-              className="flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
-            >
-              <span>🖨️</span>
-              <span>{mostrarModalImpresion ? 'Cerrar Selector de Impresión' : 'Elegir Horario para Imprimir (Curso / Profe)'}</span>
-            </button>
-            {onVerAuditoriaVentanas && (
-              <button
-                onClick={onVerAuditoriaVentanas}
-                disabled={!data?.horarios || data.horarios.length === 0}
-                className="flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
-              >
-                <span>🧘</span>
-                <span>Auditoría de Ventanas & Confort</span>
-              </button>
-            )}
-            {onSeedDemo && (
-              <button
-                onClick={onSeedDemo}
-                disabled={isLoading}
-                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors border border-slate-200 disabled:opacity-50"
-              >
-                🌱 Cargar Colegio Demo A-Lafken
-              </button>
-            )}
+          {/* Botones de Acción Principal: Generación y Optimización */}
+          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center shrink-0">
             {onGenerarHorario && (
               <button
                 onClick={onGenerarHorario}
                 disabled={isLoading}
-                className="flex items-center gap-2 px-5 py-2.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 active:scale-95 rounded-xl shadow transition-all disabled:opacity-50"
+                className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 active:scale-95 rounded-xl shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                title="Generar solución inicial en ~20 segundos"
               >
-                {isLoading ? 'Calculando con OR-Tools...' : '🚀 Resolver y Generar Horario'}
+                <span>⚡</span>
+                <span>Resolver Rápido (20s)</span>
+              </button>
+            )}
+            {(onGenerarHorarioProfundo || onGenerarHorario) && (
+              <button
+                onClick={onGenerarHorarioProfundo || onGenerarHorario}
+                disabled={isLoading}
+                className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-700 hover:to-pink-700 active:scale-95 rounded-xl shadow transition-all disabled:opacity-50 cursor-pointer"
+                title="Explora miles de combinaciones durante 1 minuto para máxima optimización y confort"
+              >
+                <span>✨</span>
+                <span>{isLoading ? 'Optimizando combinaciones...' : 'Optimización Profunda (1 min)'}</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* Panel Selector de Impresión (Por Curso o Por Profesor, sin imprimir en masivo a menos que se elijan) */}
-        {mostrarModalImpresion && (
-          <div className="mt-6 pt-6 border-t border-slate-200 bg-slate-50/90 rounded-2xl p-4 sm:p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                  <span>🖨️</span> Impresión Selectiva de Horarios
-                </h3>
-                <p className="text-xs text-slate-600">
-                  Elige exactamente qué Curso o qué Profesor deseas imprimir (1 hoja horizontal por horario). Puedes imprimir uno solo con un clic o marcar los que necesites.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 bg-white p-1 rounded-xl border border-slate-200 self-start">
-                <button
-                  onClick={() => {
-                    setModoImpresion('curso');
-                    setBusquedaImpresion('');
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${modoImpresion === 'curso'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                >
-                  🏫 Por Curso ({cursosDisponibles.length})
-                </button>
-                <button
-                  onClick={() => {
-                    setModoImpresion('profesor');
-                    setBusquedaImpresion('');
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${modoImpresion === 'profesor'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                >
-                  👤 Por Profesor ({profesoresDisponibles.length})
-                </button>
-              </div>
-            </div>
+        {/* Fila Intermedia: Barra de Herramientas Oficiales y Documentos */}
+        <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Botón Imprimir Horarios */}
+            <button
+              onClick={() => setMostrarModalImpresion(true)}
+              disabled={!data?.horarios || data.horarios.length === 0}
+              className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-40"
+              title="Abrir centro de impresión selectiva por curso o por docente"
+            >
+              <span>🖨️</span>
+              <span>Imprimir Horarios...</span>
+            </button>
 
-            {/* Controles de búsqueda y opciones de impresión */}
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200">
-              <div className="flex flex-wrap items-center gap-3 flex-1">
-                <input
-                  type="text"
-                  value={busquedaImpresion}
-                  onChange={(e) => setBusquedaImpresion(e.target.value)}
-                  placeholder={
-                    modoImpresion === 'curso'
-                      ? '🔍 Buscar curso (ej: 1° Básico, 2° Medio...)'
-                      : '🔍 Buscar docente por nombre...'
-                  }
-                  className="text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 w-64 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+            {/* Botón Exportar Excel */}
+            <button
+              onClick={handleDescargarExcel}
+              disabled={descargandoExcel || !data?.horarios || data.horarios.length === 0}
+              className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-40"
+              title="Descargar libro Excel institucional con todas las grillas de cursos, profesores, sábana general y Ley 20.903"
+            >
+              <span>📗</span>
+              <span>{descargandoExcel ? 'Generando Excel...' : 'Exportar a Excel (.xlsx)'}</span>
+            </button>
 
-                {modoImpresion === 'profesor' && (
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
-                    <input
-                      type="checkbox"
-                      checked={incluirDesgloseProf}
-                      onChange={(e) => setIncluirDesgloseProf(e.target.checked)}
-                      className="rounded text-emerald-600 focus:ring-emerald-500"
-                    />
-                    <span>Incluir cuadro oficial &ldquo;DESGLOSE CARGA HORARIA&rdquo; (horas y minutos)</span>
-                  </label>
-                )}
-              </div>
+            {/* Botón Versiones de Horario */}
+            <button
+              onClick={() => setMostrarModalPerfiles(true)}
+              className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl shadow-xs transition-all cursor-pointer"
+              title="Guardar versiones, rotar horarios o restaurar escenarios anteriores"
+            >
+              <span>🗂️</span>
+              <span>Versiones de Horario</span>
+            </button>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {modoImpresion === 'curso' ? (
-                  <>
-                    <button
-                      onClick={() => setCursosSeleccionadosImp(cursosDisponibles.map((c) => c.id))}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 cursor-pointer"
-                    >
-                      Marcar Todos ({cursosDisponibles.length})
-                    </button>
-                    {cursosSeleccionadosImp.length > 0 && (
-                      <button
-                        onClick={() => setCursosSeleccionadosImp([])}
-                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                      >
-                        Limpiar selección
-                      </button>
-                    )}
-                    <button
-                      onClick={() => handleImprimirCursos(cursosSeleccionadosImp)}
-                      disabled={cursosSeleccionadosImp.length === 0}
-                      className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
-                    >
-                      🖨️ Imprimir Marcados ({cursosSeleccionadosImp.length})
-                    </button>
-                    <button
-                      onClick={() => handleImprimirCursos(cursosDisponibles.map((c) => c.id))}
-                      disabled={cursosDisponibles.length === 0}
-                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
-                    >
-                      ⚡ Imprimir TODOS los Cursos ({cursosDisponibles.length})
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      onClick={() => setProfesoresSeleccionadosImp(profesoresDisponibles.map((p) => p.id))}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 cursor-pointer"
-                    >
-                      Marcar Todos ({profesoresDisponibles.length})
-                    </button>
-                    {profesoresSeleccionadosImp.length > 0 && (
-                      <button
-                        onClick={() => setProfesoresSeleccionadosImp([])}
-                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                      >
-                        Limpiar selección
-                      </button>
-                    )}
-                    <button
-                      onClick={() => handleImprimirProfesores(profesoresSeleccionadosImp)}
-                      disabled={profesoresSeleccionadosImp.length === 0}
-                      className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
-                    >
-                      🖨️ Imprimir Marcados ({profesoresSeleccionadosImp.length})
-                    </button>
-                    <button
-                      onClick={() => handleImprimirProfesores(profesoresDisponibles.map((p) => p.id))}
-                      disabled={profesoresDisponibles.length === 0}
-                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer"
-                    >
-                      ⚡ Imprimir TODOS los Profesores ({profesoresDisponibles.length})
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Grilla de Cursos o Profesores para elegir */}
-            {modoImpresion === 'curso' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5 max-h-72 overflow-y-auto pr-1">
-                {cursosDisponibles
-                  .filter(
-                    (c) =>
-                      !busquedaImpresion.trim() ||
-                      c.nombre.toLowerCase().includes(busquedaImpresion.toLowerCase()) ||
-                      c.nivel.toLowerCase().includes(busquedaImpresion.toLowerCase())
-                  )
-                  .map((c) => {
-                    const seleccionado = cursosSeleccionadosImp.includes(c.id);
-                    return (
-                      <div
-                        key={c.id}
-                        className={`flex items-center justify-between p-2.5 rounded-xl border transition-all ${seleccionado
-                            ? 'bg-indigo-50/90 border-indigo-400 ring-1 ring-indigo-300'
-                            : 'bg-white border-slate-200 hover:border-slate-300'
-                          }`}
-                      >
-                        <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={seleccionado}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setCursosSeleccionadosImp((prev) => [...prev, c.id]);
-                              } else {
-                                setCursosSeleccionadosImp((prev) => prev.filter((id) => id !== c.id));
-                              }
-                            }}
-                            className="rounded text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <div className="truncate">
-                            <div className="text-xs font-bold text-slate-900 truncate">{c.nombre}</div>
-                            <div className="text-[10px] text-slate-500">{c.nivel}</div>
-                          </div>
-                        </label>
-                        <button
-                          onClick={() => handleImprimirCursos([c.id])}
-                          title={`Imprimir solo el horario de ${c.nombre}`}
-                          className="ml-2 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition-colors shrink-0 cursor-pointer"
-                        >
-                          🖨️ Imprimir
-                        </button>
-                      </div>
-                    );
-                  })}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
-                {profesoresDisponibles
-                  .filter(
-                    (p) =>
-                      !busquedaImpresion.trim() ||
-                      p.nombre.toLowerCase().includes(busquedaImpresion.toLowerCase())
-                  )
-                  .map((p) => {
-                    const seleccionado = profesoresSeleccionadosImp.includes(p.id);
-                    return (
-                      <div
-                        key={p.id}
-                        className={`flex items-center justify-between p-2.5 rounded-xl border transition-all ${seleccionado
-                            ? 'bg-indigo-50/90 border-indigo-400 ring-1 ring-indigo-300'
-                            : 'bg-white border-slate-200 hover:border-slate-300'
-                          }`}
-                      >
-                        <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={seleccionado}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setProfesoresSeleccionadosImp((prev) => [...prev, p.id]);
-                              } else {
-                                setProfesoresSeleccionadosImp((prev) => prev.filter((id) => id !== p.id));
-                              }
-                            }}
-                            className="rounded text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <div className="truncate">
-                            <div className="text-xs font-bold text-slate-900 truncate">{p.nombre}</div>
-                            <div className="text-[10px] text-slate-500">
-                              {p.esPie ? '⭐ Educador(a) PIE' : '👤 Docente Titular'}
-                            </div>
-                          </div>
-                        </label>
-                        <button
-                          onClick={() => handleImprimirProfesores([p.id])}
-                          title={`Imprimir solo el horario de ${p.nombre}`}
-                          className="ml-2 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition-colors shrink-0 cursor-pointer"
-                        >
-                          🖨️ Imprimir
-                        </button>
-                      </div>
-                    );
-                  })}
-              </div>
+            {/* Auditoría de Confort */}
+            {onVerAuditoriaVentanas && (
+              <button
+                onClick={onVerAuditoriaVentanas}
+                disabled={!data?.horarios || data.horarios.length === 0}
+                className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-40"
+                title="Auditoría de confort de docentes y compactación de ventanas"
+              >
+                <span>🧘</span>
+                <span>Confort & Ventanas</span>
+              </button>
             )}
           </div>
-        )}
 
-        {/* Tarjetas de Desglose de Actividades */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 mt-6 pt-6 border-t border-slate-100">
-          <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200/70">
-            <span className="text-[10px] font-bold text-slate-500 uppercase">Clases Regulares</span>
+          {/* Botón Cargar Demo */}
+          {onSeedDemo && (
+            <button
+              onClick={onSeedDemo}
+              disabled={isLoading}
+              className="px-3.5 py-2 text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 rounded-xl border border-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
+            >
+              🌱 Recargar Demo
+            </button>
+          )}
+        </div>
+
+        {/* Fila Inferior: Tiras de Métricas de Actividades */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-4 border-t border-slate-100">
+          <div className="bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/70">
+            <span className="text-[10px] font-bold text-slate-500 uppercase block">Clases Regulares</span>
             <div className="text-lg font-bold text-slate-800 mt-0.5">{metricas.regulares}</div>
             <span className="text-[9px] text-slate-400">Docente titular solo</span>
           </div>
@@ -1423,7 +1269,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <span>🎓</span> Electivos
             </span>
             <div className="text-lg font-bold text-indigo-950 mt-0.5">{metricas.electivos}</div>
-            <span className="text-[9px] text-indigo-700 font-medium">3° y 4° Medio simultáneo</span>
+            <span className="text-[9px] text-indigo-700 font-medium">3° y 4° simultáneo</span>
           </div>
 
           <div className="bg-sky-50/80 p-2.5 rounded-xl border border-sky-200">
@@ -1439,117 +1285,159 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <span>📜</span> Ley 20.903
             </span>
             <div className="text-lg font-bold text-amber-950 mt-0.5">{metricas.noLectivas}</div>
-            <span className="text-[9px] text-amber-700 font-medium">No lectivas institucionales</span>
+            <span className="text-[9px] text-amber-700 font-medium">No lectivas inst.</span>
           </div>
         </div>
       </div>
 
-      {/* Barra de Filtros y Leyenda */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Filtro por Nivel Educativo */}
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700">Nivel:</label>
-              <select
-                value={nivelFiltro}
-                onChange={(e) => setNivelFiltro(e.target.value)}
-                className="text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-bold"
-              >
-                <option value="todos">Todos los Niveles</option>
-                <option value="Parvularia">🧸 Parvularia (Kínder / Pre-Kínder)</option>
-                <option value="Basica">🎒 Educación Básica</option>
-                <option value="Media">🎓 Educación Media</option>
-                <option value="EPJA">🌙 Educación Adultos (EPJA)</option>
-              </select>
-            </div>
+      {/* 2. PANEL DE FILTROS Y NAVEGACIÓN */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+        {/* Grilla de 4 Filtros Principales */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Filtro 1: Nivel Educativo */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-bold text-slate-700">Nivel Educativo:</label>
+            <select
+              value={nivelFiltro}
+              onChange={(e) => {
+                setNivelFiltro(e.target.value);
+                setCursoFiltro('todos');
+              }}
+              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+            >
+              <option value="todos">Todos los Niveles</option>
+              <option value="Parvularia">🧸 Parvularia (Kínder / Pre-Kínder)</option>
+              <option value="Basica">🎒 Educación Básica</option>
+              <option value="Media">🎓 Educación Media</option>
+              <option value="EPJA">🌙 Educación Adultos (EPJA)</option>
+            </select>
+          </div>
 
-            {/* Filtro por Curso */}
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700">🏫 Curso:</label>
-              <select
-                value={cursoFiltro}
-                onChange={(e) => setCursoFiltro(e.target.value)}
-                className="text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-              >
-                <option value="todos">Todos los Cursos</option>
-                {cursosDisponibles
-                  .filter((c) => nivelFiltro === 'todos' || c.nivel === nivelFiltro)
-                  .map((c) => (
-                    <option key={c.id} value={c.id.toString()}>
-                      {c.nombre} ({c.nivel})
-                    </option>
-                  ))}
-                <option value="no_lectivas">Solo Horas No Lectivas Institucionales</option>
-              </select>
-              {cursoFiltro !== 'todos' && cursoFiltro !== 'no_lectivas' && (
-                <button
-                  onClick={() => handleImprimirCursos([Number(cursoFiltro)])}
-                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-2xs transition-all cursor-pointer flex items-center gap-1"
-                  title="Imprimir horario de este curso"
-                >
-                  <span>🖨️</span>
-                  <span>Imprimir Curso</span>
-                </button>
-              )}
-            </div>
-
-            {/* Filtro por Docente (Horario Personal del Docente) */}
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700">👤 Horario Personal Docente:</label>
-              <select
-                value={profesorFiltro}
-                onChange={(e) => setProfesorFiltro(e.target.value)}
-                className="text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
-              >
-                <option value="todos">Vista General de Todo el Colegio</option>
-                {profesoresDisponibles.map((p) => (
-                  <option key={p.id} value={p.id.toString()}>
-                    {p.nombre} {p.esPie ? '(Docente PIE)' : '(Docente Titular)'}
+          {/* Filtro 2: Curso */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-bold text-slate-700">🏫 Curso:</label>
+            <select
+              value={cursoFiltro}
+              onChange={(e) => setCursoFiltro(e.target.value)}
+              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+            >
+              <option value="todos">Todos los Cursos</option>
+              {cursosDisponibles
+                .filter((c) => nivelFiltro === 'todos' || c.nivel === nivelFiltro)
+                .map((c) => (
+                  <option key={c.id} value={c.id.toString()}>
+                    {c.nombre} ({c.nivel})
                   </option>
                 ))}
-              </select>
-              {profesorFiltro !== 'todos' && (
-                <button
-                  onClick={() => handleImprimirProfesores([Number(profesorFiltro)])}
-                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-2xs transition-all cursor-pointer flex items-center gap-1"
-                  title="Imprimir horario de este docente"
-                >
-                  <span>🖨️</span>
-                  <span>Imprimir Docente</span>
-                </button>
-              )}
-            </div>
+              <option value="no_lectivas">Solo Horas No Lectivas Institucionales</option>
+            </select>
+          </div>
 
-            {/* Filtro por Tipo de Actividad */}
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-bold text-slate-700">Filtro Actividad:</label>
-              <select
-                value={tipoActividadFiltro}
-                onChange={(e) => setTipoActividadFiltro(e.target.value)}
-                className="text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-              >
-                <option value="todos">Todas las Actividades</option>
-                <option value="ELECTIVO">Solo Electivos Simultáneos (3°/4°)</option>
-                <option value="CO_DOCENCIA">Solo Co-Docencia PIE</option>
-                <option value="AULA_RECURSOS">Solo Aula de Recursos (AR)</option>
-                <option value="TRABAJO_COLABORATIVO">Solo Trabajo Colaborativo</option>
-                <option value="LEY_20903">Solo Ley 20.903</option>
-                <option value="TRABAJO_PEDAGOGICO">Solo Trabajo Pedagógico</option>
-                <option value="CLASE_REGULAR">Solo Clases Regulares</option>
-              </select>
-            </div>
+          {/* Filtro 3: Docente */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-bold text-slate-700">👤 Horario Personal Docente:</label>
+            <select
+              value={profesorFiltro}
+              onChange={(e) => setProfesorFiltro(e.target.value)}
+              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+            >
+              <option value="todos">Vista General de Toda la Escuela</option>
+              {profesoresDisponibles.map((p) => (
+                <option key={p.id} value={p.id.toString()}>
+                  {p.nombre} {p.esPie ? '(Docente PIE)' : '(Docente Titular)'}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Filtro 4: Tipo de Actividad */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-bold text-slate-700">Tipo de Actividad:</label>
+            <select
+              value={tipoActividadFiltro}
+              onChange={(e) => setTipoActividadFiltro(e.target.value)}
+              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
+            >
+              <option value="todos">Todas las Actividades</option>
+              <option value="ELECTIVO">Solo Electivos Simultáneos (3°/4°)</option>
+              <option value="CO_DOCENCIA">Solo Co-Docencia PIE</option>
+              <option value="AULA_RECURSOS">Solo Aula de Recursos (AR)</option>
+              <option value="TRABAJO_COLABORATIVO">Solo Trabajo Colaborativo</option>
+              <option value="LEY_20903">Solo Ley 20.903</option>
+              <option value="TRABAJO_PEDAGOGICO">Solo Trabajo Pedagógico</option>
+              <option value="CLASE_REGULAR">Solo Clases Regulares</option>
+            </select>
           </div>
         </div>
 
-        {/* Barra de Navegación Rápida de Días y Franja Horaria (facilita manipular la grilla sin perderse) */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/70">
-          <div className="flex items-center gap-1.5">
-            <span className="font-bold text-slate-600 text-[11px] uppercase mr-1">📅 Ver Día:</span>
+        {/* Banner Dinámico de Contexto Activo (Aparece cuando hay un Curso o Docente seleccionado) */}
+        {(cursoFiltro !== 'todos' || profesorFiltro !== 'todos') && (
+          <div className="bg-indigo-50/90 border border-indigo-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="text-base">🎯</span>
+              <div>
+                <span className="font-bold text-indigo-950">Visualización Enfocada: </span>
+                {cursoFiltro !== 'todos' && cursoFiltro !== 'no_lectivas' && (
+                  <span className="text-indigo-800">
+                    Curso <strong>{cursosDisponibles.find((c) => c.id.toString() === cursoFiltro)?.nombre || cursoFiltro}</strong>
+                  </span>
+                )}
+                {cursoFiltro === 'no_lectivas' && (
+                  <span className="text-indigo-800 font-medium">Bloques No Lectivos Institucionales</span>
+                )}
+                {cursoFiltro !== 'todos' && profesorFiltro !== 'todos' && <span> • </span>}
+                {profesorFiltro !== 'todos' && (
+                  <span className="text-indigo-800">
+                    Docente <strong>{profesoresDisponibles.find((p) => p.id.toString() === profesorFiltro)?.nombre || profesorFiltro}</strong>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {cursoFiltro !== 'todos' && cursoFiltro !== 'no_lectivas' && (
+                <button
+                  onClick={() => handleImprimirCursos([Number(cursoFiltro)])}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>🖨️</span>
+                  <span>Imprimir este Curso</span>
+                </button>
+              )}
+              {profesorFiltro !== 'todos' && (
+                <button
+                  onClick={() => handleImprimirProfesores([Number(profesorFiltro)])}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>🖨️</span>
+                  <span>Imprimir este Docente</span>
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setCursoFiltro('todos');
+                  setProfesorFiltro('todos');
+                }}
+                className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-300 transition-colors cursor-pointer"
+              >
+                ✕ Ver Todo
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Fila de Segmentación por Días y Franjas Horarias */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
+          {/* Segmentador Días */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold text-slate-600 text-[11px] uppercase mr-1">📅 Día:</span>
             <button
               onClick={() => setDiaFiltro('todos')}
-              className={`px-2.5 py-1 rounded-lg font-bold text-xs transition-all ${diaFiltro === 'todos' ? 'bg-indigo-600 text-white shadow-2xs' : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                diaFiltro === 'todos'
+                  ? 'bg-indigo-600 text-white shadow-2xs'
+                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+              }`}
             >
               Semana Completa
             </button>
@@ -1557,80 +1445,96 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <button
                 key={d}
                 onClick={() => setDiaFiltro(d)}
-                className={`px-2.5 py-1 rounded-lg font-semibold text-xs transition-all ${diaFiltro === d ? 'bg-indigo-600 text-white shadow-2xs font-bold' : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                  }`}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  diaFiltro === d
+                    ? 'bg-indigo-600 text-white shadow-2xs font-bold'
+                    : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                }`}
               >
                 {d}
               </button>
             ))}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          {/* Segmentador Franja Horaria */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-bold text-slate-600 text-[11px] uppercase mr-1">🕒 Franja:</span>
             <button
               onClick={() => setJornadaFiltro('todas')}
-              className={`px-2.5 py-1 rounded-lg font-bold text-xs transition-all ${jornadaFiltro === 'todas' ? 'bg-slate-800 text-white shadow-2xs' : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                jornadaFiltro === 'todas'
+                  ? 'bg-slate-800 text-white shadow-2xs'
+                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+              }`}
             >
-              Todos los Bloques
+              Todos
             </button>
             <button
               onClick={() => setJornadaFiltro('manana')}
-              className={`px-2.5 py-1 rounded-lg font-semibold text-xs transition-all ${jornadaFiltro === 'manana' ? 'bg-emerald-600 text-white font-bold shadow-2xs' : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                jornadaFiltro === 'manana'
+                  ? 'bg-emerald-600 text-white font-bold shadow-2xs'
+                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+              }`}
             >
-              Mañana (Blq 1 a 6)
+              Mañana (1 a 6)
             </button>
             <button
               onClick={() => setJornadaFiltro('tarde')}
-              className={`px-2.5 py-1 rounded-lg font-semibold text-xs transition-all ${jornadaFiltro === 'tarde' ? 'bg-purple-600 text-white font-bold shadow-2xs' : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                jornadaFiltro === 'tarde'
+                  ? 'bg-purple-600 text-white font-bold shadow-2xs'
+                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+              }`}
             >
-              Tarde (Blq 7 a 10)
+              Tarde (7 a 10)
             </button>
             <button
               onClick={() => setJornadaFiltro('epja')}
-              className={`px-2.5 py-1 rounded-lg font-semibold text-xs transition-all ${jornadaFiltro === 'epja' ? 'bg-amber-600 text-white font-bold shadow-2xs' : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                jornadaFiltro === 'epja'
+                  ? 'bg-amber-600 text-white font-bold shadow-2xs'
+                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+              }`}
             >
               🌙 EPJA (11-12)
             </button>
           </div>
         </div>
 
-        {/* Leyenda Visual */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-4 text-xs">
+        {/* Convenciones / Leyenda Visual */}
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
           <span className="font-bold text-slate-500 text-[11px] uppercase">Convenciones:</span>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-pink-500 ring-2 ring-pink-200" />
-            <span className="font-semibold text-pink-900">Parvularia (Kínder/Pre-Kínder)</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-pink-500 ring-2 ring-pink-200" />
+            <span className="text-slate-700 font-medium">Parvularia</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-indigo-500 ring-2 ring-indigo-200" />
-            <span className="font-semibold text-indigo-900">Electivo 3°/4°</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-indigo-500 ring-2 ring-indigo-200" />
+            <span className="text-slate-700 font-medium">Electivo 3°/4°</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-purple-500 ring-2 ring-purple-200" />
-            <span className="font-semibold text-purple-900">Co-docencia PIE</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-purple-500 ring-2 ring-purple-200" />
+            <span className="text-slate-700 font-medium">Co-docencia PIE</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-emerald-200" />
-            <span className="font-semibold text-emerald-900">Aula Recursos (AR)</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-emerald-200" />
+            <span className="text-slate-700 font-medium">Aula Recursos</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-sky-500 ring-2 ring-sky-200" />
-            <span className="font-semibold text-sky-900">Colaborativo Dec. 170</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-sky-200" />
+            <span className="text-slate-700 font-medium">Colaborativo Dec. 170</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-amber-500 ring-2 ring-amber-200" />
-            <span className="font-semibold text-amber-900">Ley 20.903 (No Lectiva)</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-amber-200" />
+            <span className="text-slate-700 font-medium">Ley 20.903</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-teal-500 ring-2 ring-teal-200" />
-            <span className="font-semibold text-teal-900">Trabajo Pedagógico</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-teal-500 ring-2 ring-teal-200" />
+            <span className="text-slate-700 font-medium">Trabajo Pedagógico</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded-full bg-slate-300" />
+            <span className="w-2.5 h-2.5 rounded-full bg-slate-300" />
             <span className="text-slate-600">Clase Regular</span>
           </div>
         </div>
@@ -1805,6 +1709,292 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           </table>
         </div>
       </div>
+
+
+      {/* Modal Flotante: Centro de Impresión Oficial de Horarios */}
+      {mostrarModalImpresion && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            {/* Encabezado del Modal */}
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-3">
+                <span className="text-2xl">🖨️</span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Centro de Impresión de Horarios
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Exporta o imprime en 1 hoja horizontal por curso o por docente
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setMostrarModalImpresion(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition-colors cursor-pointer text-sm font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Pestañas de Modo (Cursos vs Profesores) */}
+            <div className="px-5 pt-4 pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100">
+              <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl">
+                <button
+                  onClick={() => {
+                    setModoImpresion('curso');
+                    setBusquedaImpresion('');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    modoImpresion === 'curso'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  🏫 Por Curso ({cursosDisponibles.length})
+                </button>
+                <button
+                  onClick={() => {
+                    setModoImpresion('profesor');
+                    setBusquedaImpresion('');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    modoImpresion === 'profesor'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  👤 Por Docente ({profesoresDisponibles.length})
+                </button>
+              </div>
+
+              {/* Botones de Acción Masiva */}
+              <div className="flex flex-wrap items-center gap-2">
+                {modoImpresion === 'curso' ? (
+                  <>
+                    <button
+                      onClick={() => setCursosSeleccionadosImp(cursosDisponibles.map((c) => c.id))}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Marcar Todos
+                    </button>
+                    {cursosSeleccionadosImp.length > 0 && (
+                      <button
+                        onClick={() => setCursosSeleccionadosImp([])}
+                        className="px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-800 cursor-pointer"
+                      >
+                        Limpiar ({cursosSeleccionadosImp.length})
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleImprimirCursos(cursosSeleccionadosImp)}
+                      disabled={cursosSeleccionadosImp.length === 0}
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                    >
+                      🖨️ Imprimir Marcados ({cursosSeleccionadosImp.length})
+                    </button>
+                    <button
+                      onClick={() => handleImprimirCursos(cursosDisponibles.map((c) => c.id))}
+                      disabled={cursosDisponibles.length === 0}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                    >
+                      ⚡ Imprimir TODOS
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => setProfesoresSeleccionadosImp(profesoresDisponibles.map((p) => p.id))}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                    >
+                      Marcar Todos
+                    </button>
+                    {profesoresSeleccionadosImp.length > 0 && (
+                      <button
+                        onClick={() => setProfesoresSeleccionadosImp([])}
+                        className="px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:text-rose-800 cursor-pointer"
+                      >
+                        Limpiar ({profesoresSeleccionadosImp.length})
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleImprimirProfesores(profesoresSeleccionadosImp)}
+                      disabled={profesoresSeleccionadosImp.length === 0}
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                    >
+                      🖨️ Imprimir Marcados ({profesoresSeleccionadosImp.length})
+                    </button>
+                    <button
+                      onClick={() => handleImprimirProfesores(profesoresDisponibles.map((p) => p.id))}
+                      disabled={profesoresDisponibles.length === 0}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+                    >
+                      ⚡ Imprimir TODOS
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Barra de Filtro de Búsqueda y Opciones */}
+            <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <input
+                type="text"
+                value={busquedaImpresion}
+                onChange={(e) => setBusquedaImpresion(e.target.value)}
+                placeholder={
+                  modoImpresion === 'curso'
+                    ? '🔍 Buscar curso (ej: 1° Básico, 2° Medio...)'
+                    : '🔍 Buscar docente por nombre...'
+                }
+                className="text-xs bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 w-72 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+
+              {modoImpresion === 'profesor' && (
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg">
+                  <input
+                    type="checkbox"
+                    checked={incluirDesgloseProf}
+                    onChange={(e) => setIncluirDesgloseProf(e.target.checked)}
+                    className="rounded text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Incluir desglose oficial de Carga Horaria (Ley 20.903)</span>
+                </label>
+              )}
+            </div>
+
+            {/* Listado con Scroll de Cursos o Docentes */}
+            <div className="p-5 overflow-y-auto flex-1">
+              {modoImpresion === 'curso' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                  {cursosDisponibles
+                    .filter(
+                      (c) =>
+                        !busquedaImpresion.trim() ||
+                        c.nombre.toLowerCase().includes(busquedaImpresion.toLowerCase()) ||
+                        c.nivel.toLowerCase().includes(busquedaImpresion.toLowerCase())
+                    )
+                    .map((c) => {
+                      const seleccionado = cursosSeleccionadosImp.includes(c.id);
+                      return (
+                        <div
+                          key={c.id}
+                          className={`flex items-center justify-between p-2.5 rounded-xl border transition-all ${
+                            seleccionado
+                              ? 'bg-indigo-50/80 border-indigo-300 shadow-2xs'
+                              : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <label className="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={seleccionado}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setCursosSeleccionadosImp((prev) => [...prev, c.id]);
+                                } else {
+                                  setCursosSeleccionadosImp((prev) => prev.filter((id) => id !== c.id));
+                                }
+                              }}
+                              className="rounded text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <div className="truncate">
+                              <div className="text-xs font-bold text-slate-900 truncate">{c.nombre}</div>
+                              <div className="text-[10px] text-slate-500">{c.nivel}</div>
+                            </div>
+                          </label>
+                          <button
+                            onClick={() => handleImprimirCursos([c.id])}
+                            title={`Imprimir solo ${c.nombre}`}
+                            className="ml-2 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition-colors shrink-0 cursor-pointer"
+                          >
+                            🖨️
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                  {profesoresDisponibles
+                    .filter(
+                      (p) =>
+                        !busquedaImpresion.trim() ||
+                        p.nombre.toLowerCase().includes(busquedaImpresion.toLowerCase())
+                    )
+                    .map((p) => {
+                      const seleccionado = profesoresSeleccionadosImp.includes(p.id);
+                      return (
+                        <div
+                          key={p.id}
+                          className={`flex items-center justify-between p-2.5 rounded-xl border transition-all ${
+                            seleccionado
+                              ? 'bg-indigo-50/80 border-indigo-300 shadow-2xs'
+                              : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <label className="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={seleccionado}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setProfesoresSeleccionadosImp((prev) => [...prev, p.id]);
+                                } else {
+                                  setProfesoresSeleccionadosImp((prev) => prev.filter((id) => id !== p.id));
+                                }
+                              }}
+                              className="rounded text-indigo-600 focus:ring-indigo-500"
+                            />
+                            <div className="truncate">
+                              <div className="text-xs font-bold text-slate-900 truncate">{p.nombre}</div>
+                              <div className="text-[10px] text-slate-500">
+                                {p.esPie ? '⭐ Educador(a) PIE' : '👤 Docente Titular'}
+                              </div>
+                            </div>
+                          </label>
+                          <button
+                            onClick={() => handleImprimirProfesores([p.id])}
+                            title={`Imprimir solo el horario de ${p.nombre}`}
+                            className="ml-2 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition-colors shrink-0 cursor-pointer"
+                          >
+                            🖨️
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+
+            {/* Pie del Modal */}
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
+              <span className="text-xs text-slate-500">
+                {modoImpresion === 'curso'
+                  ? `${cursosSeleccionadosImp.length} de ${cursosDisponibles.length} cursos marcados`
+                  : `${profesoresSeleccionadosImp.length} de ${profesoresDisponibles.length} docentes marcados`}
+              </span>
+              <button
+                onClick={() => setMostrarModalImpresion(false)}
+                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Gestión de Versiones y Perfiles de Horario */}
+      <ModalPerfilesHorario
+        isOpen={mostrarModalPerfiles}
+        onClose={() => setMostrarModalPerfiles(false)}
+        apiBaseUrl={apiBaseUrl}
+        onPerfilActivado={async () => {
+          if (onRecargar) {
+            await onRecargar();
+          }
+        }}
+      />
     </div>
   );
 };

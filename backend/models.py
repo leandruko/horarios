@@ -9,7 +9,8 @@ Soporta:
 5. Co-Docencia Parcial y Aula de Recursos (AR).
 """
 
-from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, Table
+from datetime import datetime
+from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, Table, DateTime, Text, Float
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -219,3 +220,22 @@ class HorarioGenerado(Base):
     curso = relationship("Curso", foreign_keys=[curso_id])
     banda_electiva = relationship("BandaElectiva")
     grupo_colaborativo = relationship("GrupoColaborativo")
+
+
+class PerfilHorario(Base):
+    """
+    Versión / Snapshot de Horario guardada para rotación y comparación de escenarios.
+    Permite restaurar cualquier horario anterior con 1 clic.
+    """
+    __tablename__ = "perfiles_horario"
+
+    id = Column(Integer, primary_key=True, index=True)
+    nombre = Column(String(120), nullable=False)
+    descripcion = Column(String(300), nullable=True)
+    fecha_creacion = Column(DateTime, default=datetime.utcnow)
+    es_activo = Column(Boolean, default=False)
+    total_bloques = Column(Integer, default=0)
+    total_ventanas = Column(Integer, default=0)
+    score_confort = Column(Float, default=100.0)
+    score_normativa = Column(Float, default=100.0)
+    datos_json = Column(Text, nullable=False)

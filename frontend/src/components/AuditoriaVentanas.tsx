@@ -15,6 +15,7 @@ interface AuditoriaVentanasProps {
   apiBaseUrl?: string;
   onIrAGrilla?: (profesorId?: number) => void;
   onImprimirDocente?: (profesorId: number) => void;
+  onRecargar?: () => void | Promise<void>;
 }
 
 const DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -84,11 +85,62 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
   apiBaseUrl = '/api-backend',
   onIrAGrilla,
   onImprimirDocente,
+  onRecargar,
 }) => {
   const [profesoresLocales, setProfesoresLocales] = useState<Profesor[]>([]);
   const [filtroTexto, setFiltroTexto] = useState<string>('');
   const [filtroNivel, setFiltroNivel] = useState<'todos' | 'critico' | 'moderado' | 'optimo' | 'epja'>('todos');
   const [profesorExpandido, setProfesorExpandido] = useState<number | null>(null);
+  const [compactandoId, setCompactandoId] = useState<number | null>(null);
+  const [compactandoTodos, setCompactandoTodos] = useState<boolean>(false);
+
+  const handleCompactarProfesor = async (profesorId: number, nombre: string) => {
+    const toastId = toast.loading(`Ajustando y compactando horario de ${nombre}...`);
+    try {
+      setCompactandoId(profesorId);
+      const res = await fetch(`${apiBaseUrl}/profesores/${profesorId}/compactar-ventanas`, {
+        method: 'POST',
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.detail || 'Error al compactar ventanas');
+      }
+      if (json.ventanas_cerradas > 0) {
+        toast.success(json.message || `¡Ventanas cerradas exitosamente!`, { id: toastId, duration: 4500 });
+        if (onRecargar) await onRecargar();
+      } else {
+        toast(json.message || `No se detectaron ventanas modificables.`, { id: toastId, icon: 'ℹ️' });
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Error al conectar con el servidor', { id: toastId });
+    } finally {
+      setCompactandoId(null);
+    }
+  };
+
+  const handleCompactarTodos = async () => {
+    const toastId = toast.loading('Compactando ventanas de todos los docentes...');
+    try {
+      setCompactandoTodos(true);
+      const res = await fetch(`${apiBaseUrl}/profesores/compactar-ventanas-todos`, {
+        method: 'POST',
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.detail || 'Error al compactar ventanas');
+      }
+      if (json.total_ventanas_cerradas > 0) {
+        toast.success(json.message, { id: toastId, duration: 5000 });
+        if (onRecargar) await onRecargar();
+      } else {
+        toast(json.message || 'La planta docente ya se encuentra en su distribución más compacta.', { id: toastId, icon: '✨' });
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Error al conectar con el servidor', { id: toastId });
+    } finally {
+      setCompactandoTodos(false);
+    }
+  };
 
   // Cargar profesores si no vienen en props
   React.useEffect(() => {
@@ -252,9 +304,15 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
             `⚠️ El día ${peorDia} tiene ${maxVentanasDia} ventanas libres. Es recomendable compactar esas clases o mover horas no lectivas (Ley 20.903) a esos bloques.`
           );
         }
-        if (diasLibres >= 2) {
-          sugerencias.push(`👍 Aspecto positivo: Concentra su carga en ${diasTrabajados} días, dejando ${diasLibres} días libres completos.`);
+        if (diasLibres >= 1) {
+          sugerencias.push(`🎉 Jornada concentrada: Asiste solo en ${diasTrabajados} días y disfruta de ${diasLibres} día(s) libre(s) completo(s) en la semana sin tener que desplazarse.`);
         }
+      }
+
+      const diasResiduales = detallesDias.filter((d) => d.totalBloquesClase > 0 && d.totalBloquesClase <= 2);
+      if (diasResiduales.length > 0) {
+        const nombresDias = diasResiduales.map((d) => `${d.dia} (${d.totalBloquesClase} blq)`).join(', ');
+        sugerencias.push(`ℹ️ Días con carga reducida: ${nombresDias}.`);
       }
 
       resultados.push({
@@ -497,6 +555,15 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            onClick={handleCompactarTodos}
+            disabled={compactandoTodos || resumenGlobal.totalVentanas === 0}
+            className="flex items-center gap-2 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-40"
+            title="Reubica automáticamente horas no lectivas hacia las ventanas de todos los docentes"
+          >
+            <span>⚡</span>
+            <span>{compactandoTodos ? 'Ajustando...' : 'Auto-Ajustar Ventanas de Todos'}</span>
+          </button>
+          <button
             onClick={handleImprimirReporteConfort}
             disabled={analisis.length === 0}
             className="flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-40"
@@ -710,6 +777,21 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1.5">
+                      {item.totalVentanasBloques > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCompactarProfesor(item.profesorId, item.nombre);
+                          }}
+                          disabled={compactandoId === item.profesorId}
+                          title="Cerrar ventanas de este docente reubicando horas no lectivas"
+                          className="px-2.5 py-1 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg border border-indigo-200 font-bold cursor-pointer transition-all flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <span>⚡</span>
+                          <span>{compactandoId === item.profesorId ? '...' : 'Cerrar Ventanas'}</span>
+                        </button>
+                      )}
                       {onImprimirDocente && (
                         <button
                           type="button"
@@ -757,6 +839,24 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                         </p>
                       ))}
                     </div>
+
+                    {/* Acción de Compactación Individual si presenta ventanas */}
+                    {item.totalVentanasBloques > 0 && (
+                      <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="text-xs text-indigo-950">
+                          <span className="font-extrabold block">⚡ Reorganizar Horas para Eliminar Huecos:</span>
+                          <span>Reubica horas no lectivas (Ley 20.903 o Trabajo Pedagógico) para cerrar los {item.totalVentanasBloques} bloques de ventana sin alterar las clases de los cursos.</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCompactarProfesor(item.profesorId, item.nombre)}
+                          disabled={compactandoId === item.profesorId}
+                          className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          {compactandoId === item.profesorId ? 'Ajustando...' : '⚡ Compactar Horario Docente'}
+                        </button>
+                      </div>
+                    )}
 
                     {/* Desglose Día por Día */}
                     <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">

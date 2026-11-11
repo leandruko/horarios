@@ -9,6 +9,7 @@ Soporta:
 """
 
 from typing import Optional, List, Literal
+from datetime import datetime
 from pydantic import BaseModel, Field
 
 
@@ -275,3 +276,26 @@ class ResumenEstadisticas(BaseModel):
     total_grupos_colaborativos: int = 0
     total_bloques_demandados: int
     total_bloques_programados: int
+
+
+# ==========================================
+# 8. Esquemas para Perfiles / Versiones de Horario
+# ==========================================
+class PerfilHorarioCreate(BaseModel):
+    nombre: str = Field(..., min_length=2, max_length=120, example="Horario Oficial Marzo 2026")
+    descripcion: Optional[str] = Field(None, max_length=300, example="Versión con 0 ventanas y 25 días libres")
+
+
+class PerfilHorarioResponse(BaseModel):
+    id: int
+    nombre: str
+    descripcion: Optional[str] = None
+    fecha_creacion: datetime
+    es_activo: bool
+    total_bloques: int
+    total_ventanas: int
+    score_confort: float
+    score_normativa: float
+
+    class Config:
+        from_attributes = True
