@@ -7,6 +7,7 @@ import DashboardGestion from '../components/DashboardGestion';
 import DatabaseEditor from '../components/DatabaseEditor';
 import AuditoriaVentanas from '../components/AuditoriaVentanas';
 import AuditoriaNormativa from '../components/AuditoriaNormativa';
+import { CentroRecomendaciones } from '../components/CentroRecomendaciones';
 import { GenerarHorarioResponse } from '../types/horario';
 
 // En local usa el proxy relativo /api-backend si no está definido NEXT_PUBLIC_API_BASE
@@ -14,8 +15,8 @@ import { GenerarHorarioResponse } from '../types/horario';
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api-backend';
 
 export default function Home() {
-  // Vista principal: 'dashboard' (entrada de datos), 'editor' (planilla BD), 'horario' (grilla generada), 'ventanas' (auditoría de confort) o 'normativa' (cumplimiento MINEDUC)
-  const [vista, setVista] = useState<'dashboard' | 'editor' | 'horario' | 'ventanas' | 'normativa'>('dashboard');
+  // Vista principal: 'dashboard' (entrada de datos), 'editor' (planilla BD), 'horario' (grilla generada), 'ventanas' (auditoría de confort), 'normativa' (cumplimiento MINEDUC) o 'recomendaciones' (diagnóstico y optimización)
+  const [vista, setVista] = useState<'dashboard' | 'editor' | 'horario' | 'ventanas' | 'normativa' | 'recomendaciones'>('dashboard');
 
   const [data, setData] = useState<GenerarHorarioResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -71,6 +72,36 @@ export default function Home() {
     }
   };
 
+  // Pipeline integral de autoconfiguración del colegio y generación sin ventanas
+  const handleAutoConfigurarTodo = async () => {
+    const toastId = toast.loading('Autoconfigurando colegio (horas no lectivas, topes y jornada JEC) y resolviendo horario...');
+    try {
+      setLoading(true);
+
+      const res = await fetch(`${API_BASE}/auto-configurar-todo`, {
+        method: 'POST',
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.detail || 'Error al autoconfigurar el colegio.');
+      }
+
+      const json = await res.json();
+      setData(json);
+      toast.success(json.message || '¡Colegio autoconfigurado y horario generado al 100%!', {
+        id: toastId,
+        duration: 5500,
+      });
+      setVista('horario');
+    } catch (err: any) {
+      const msg = err.message || 'Error al autoconfigurar.';
+      toast.error(msg, { id: toastId, duration: 6000 });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // Ejecutar el motor de optimización OR-Tools
   const handleGenerarHorario = async () => {
     const toastId = toast.loading('Calculando combinación óptima de horarios con Google OR-Tools...');
@@ -103,8 +134,8 @@ export default function Home() {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
-                <span className="font-extrabold text-xs uppercase tracking-wider text-rose-300 block">
-                  ⚠️ Diagnóstico de Conflictos en el Horario
+                <span className="font-bold text-xs uppercase tracking-wider text-rose-300 block">
+                  Diagnóstico de Conflictos en el Horario
                 </span>
                 <div className="whitespace-pre-line text-xs leading-relaxed text-rose-100 max-h-56 overflow-y-auto pr-1">
                   {msg}
@@ -112,7 +143,7 @@ export default function Home() {
               </div>
               <button
                 onClick={() => toast.dismiss(t.id)}
-                className="text-rose-300 hover:text-white font-bold text-xs px-1.5 py-0.5 rounded cursor-pointer"
+                className="text-rose-300 hover:text-white font-bold text-xs px-2 py-1 rounded cursor-pointer"
               >
                 ✕
               </button>
@@ -123,9 +154,9 @@ export default function Home() {
                   toast.dismiss(t.id);
                   handleAutoAjustarYGenerar();
                 }}
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow transition-all cursor-pointer"
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded-lg shadow-sm transition-all cursor-pointer"
               >
-                🔧 Corregir Conflictos Automáticamente y Generar
+                Corregir Conflictos y Generar
               </button>
               <button
                 onClick={() => toast.dismiss(t.id)}
@@ -184,8 +215,53 @@ export default function Home() {
             } else if (statusJson.estado === 'ERROR') {
               clearInterval(interval);
               setLoading(false);
-              toast.error(statusJson.error || 'Error durante la optimización.', { id: toastId });
-              reject(new Error(statusJson.error));
+              toast.dismiss(toastId);
+              const errMsg = statusJson.error || 'Error durante la optimización.';
+              toast.custom(
+                (t) => (
+                  <div
+                    className={`${
+                      t.visible ? 'animate-enter' : 'animate-leave'
+                    } max-w-lg w-full bg-rose-950 text-rose-50 border border-rose-600 rounded-2xl shadow-2xl p-4 pointer-events-auto flex flex-col gap-3`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <span className="font-bold text-xs uppercase tracking-wider text-rose-300 block">
+                          Diagnóstico de Conflictos en el Horario
+                        </span>
+                        <div className="whitespace-pre-line text-xs leading-relaxed text-rose-100 max-h-56 overflow-y-auto pr-1">
+                          {errMsg}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => toast.dismiss(t.id)}
+                        className="text-rose-300 hover:text-white font-bold text-xs px-2 py-1 rounded cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-rose-800/80">
+                      <button
+                        onClick={() => {
+                          toast.dismiss(t.id);
+                          handleAutoAjustarYGenerar();
+                        }}
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded-lg shadow-sm transition-all cursor-pointer"
+                      >
+                        Corregir Conflictos y Generar
+                      </button>
+                      <button
+                        onClick={() => toast.dismiss(t.id)}
+                        className="text-[11px] text-rose-300 hover:text-white font-semibold cursor-pointer"
+                      >
+                        Cerrar
+                      </button>
+                    </div>
+                  </div>
+                ),
+                { duration: 15000 }
+              );
+              resolve();
             }
           } catch {
             // Reintentar en siguiente ciclo
@@ -282,21 +358,20 @@ export default function Home() {
       />
       {/* Barra de Navegación Superior */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+        <div className="w-full max-w-[98%] mx-auto px-4 sm:px-6 h-18 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            {/* Logo del Colegio (Reemplazable fácilmente: coloca tu logo en public/logo.png o cambia src) */}
-            <div className="relative w-10 h-10 rounded-xl overflow-hidden bg-white border border-slate-200/80 shadow-xs flex items-center justify-center shrink-0">
+            {/* Logo del Colegio */}
+            <div className="relative w-11 h-11 rounded-lg overflow-hidden bg-white border border-slate-200 shadow-2xs flex items-center justify-center shrink-0">
               <img
                 src="Logo.jpg"
                 alt="Logo Colegio"
                 className="w-full h-full object-contain p-0.5"
                 onError={(e) => {
-                  // Fallback elegante mientras no exista el archivo logo.png
                   const target = e.currentTarget;
                   target.style.display = 'none';
                   if (target.parentElement) {
                     target.parentElement.innerHTML = `
-                      <div class="w-full h-full bg-gradient-to-tr from-indigo-600 via-indigo-700 to-purple-600 flex items-center justify-center text-white font-black text-sm">
+                      <div class="w-full h-full bg-slate-900 flex items-center justify-center text-white font-bold text-sm">
                         AL
                       </div>
                     `;
@@ -305,47 +380,50 @@ export default function Home() {
               />
             </div>
             <div>
-              <span className="font-bold text-slate-900 tracking-tight block text-sm sm:text-base leading-none">
-                Colegio A-Lafken • Horarios Escolares
+              <span className="font-bold text-slate-900 tracking-tight block text-sm sm:text-base leading-tight">
+                Colegio A-Lafken • Sistema de Horarios Escolares
               </span>
-              <span className="text-[11px] text-slate-500 font-medium">
-                Pre-Kínder a 4° Medio • Co-docencia PIE • Electivos • Decreto 170
+              <span className="text-xs text-slate-500 font-medium">
+                Educación Parvularia, Básica, Media y EPJA • Decreto 170 • Ley 20.903
               </span>
             </div>
           </div>
 
-          {/* Selector de Vista Principal (Dashboard vs Editor BD vs Horario) */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80 gap-1">
+          {/* Selector de Vista Principal */}
+          <div className="flex items-center bg-slate-100 p-1.5 rounded-xl border border-slate-200 gap-1.5">
             <button
               onClick={() => setVista('dashboard')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${vista === 'dashboard'
-                ? 'bg-white text-indigo-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-                }`}
+              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                vista === 'dashboard'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
             >
-              <span>⚙️ Panel de Gestión</span>
+              <span>Panel de Gestión</span>
             </button>
 
             <button
               onClick={() => setVista('editor')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${vista === 'editor'
-                ? 'bg-white text-indigo-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-                }`}
+              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                vista === 'editor'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
             >
-              <span>🗄️ Editor Rápido BD</span>
+              <span>Editor BD</span>
             </button>
 
             <button
               onClick={() => setVista('horario')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${vista === 'horario'
-                ? 'bg-white text-indigo-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-                }`}
+              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                vista === 'horario'
+                  ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
             >
-              <span>📅 Grilla de Horarios</span>
+              <span>Grilla de Horarios</span>
               {data?.total_bloques_programados ? (
-                <span className="px-1.5 py-0.2 bg-indigo-100 text-indigo-800 rounded-full text-[10px]">
+                <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full text-xs font-bold">
                   {data.total_bloques_programados}
                 </span>
               ) : null}
@@ -353,22 +431,38 @@ export default function Home() {
 
             <button
               onClick={() => setVista('ventanas')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${vista === 'ventanas'
-                ? 'bg-white text-amber-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-                }`}
+              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                vista === 'ventanas'
+                  ? 'bg-white text-amber-800 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
             >
-              <span>🧘 Confort & Ventanas</span>
+              <span>Confort & Ventanas</span>
             </button>
 
             <button
               onClick={() => setVista('normativa')}
-              className={`flex items-center gap-2 px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${vista === 'normativa'
-                ? 'bg-white text-emerald-700 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-                }`}
+              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                vista === 'normativa'
+                  ? 'bg-white text-emerald-800 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
             >
-              <span>🏛️ Normativa MINEDUC</span>
+              <span>Normativa MINEDUC</span>
+            </button>
+
+            <button
+              onClick={() => setVista('recomendaciones')}
+              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
+                vista === 'recomendaciones'
+                  ? 'bg-white text-violet-800 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+              }`}
+            >
+              <span>Recomendaciones</span>
+              <span className="px-1.5 py-0.5 bg-violet-100 text-violet-800 rounded-full text-[10px] font-bold">
+                IA
+              </span>
             </button>
           </div>
         </div>
@@ -381,6 +475,7 @@ export default function Home() {
             apiBaseUrl={API_BASE}
             onGenerarHorarioYVer={handleGenerarHorario}
             onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
+            onAutoConfigurarTodo={handleAutoConfigurarTodo}
             onSeedDemo={handleSeedDemo}
             isLoading={loading}
           />
@@ -399,6 +494,7 @@ export default function Home() {
             onSeedDemo={handleSeedDemo}
             apiBaseUrl={API_BASE}
             onVerAuditoriaVentanas={() => setVista('ventanas')}
+            onVerRecomendaciones={() => setVista('recomendaciones')}
             onRecargar={fetchHorarios}
           />
         ) : vista === 'ventanas' ? (
@@ -408,10 +504,18 @@ export default function Home() {
             onIrAGrilla={() => setVista('horario')}
             onRecargar={fetchHorarios}
           />
-        ) : (
+        ) : vista === 'normativa' ? (
           <AuditoriaNormativa
             apiBaseUrl={API_BASE}
             onIrAGrilla={() => setVista('horario')}
+          />
+        ) : (
+          <CentroRecomendaciones
+            apiBaseUrl={API_BASE}
+            onIrAGrilla={() => setVista('horario')}
+            onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
+            onRecargar={fetchHorarios}
+            onAbrirReemplazo={() => setVista('horario')}
           />
         )}
       </div>

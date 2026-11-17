@@ -14,7 +14,11 @@ export type TipoActividadHorario =
   | 'REUNION_COORDINACION'
   | 'ATENCION_APODERADOS'
   | 'TRABAJO_PEDAGOGICO'
-  | 'CONSEJO_PROFESORES';
+  | 'CONSEJO_PROFESORES'
+  | 'CONSEJO_PARVULARIA'
+  | 'TURNO_PATIO'
+  | 'REFUERZO_PEDAGOGICO'
+  | 'DISPONIBILIDAD_REEMPLAZO';
 
 export const MINUTOS_POR_BLOQUE = 45;
 
@@ -101,6 +105,7 @@ export interface GrupoColaborativo {
   id: number;
   nombre: string;
   bloques_semanales: number;
+  sala?: string | null;
   profesores: Profesor[];
 }
 
@@ -108,6 +113,7 @@ export interface BandaElectivaItem {
   id: number;
   profesor_id: number;
   asignatura: string;
+  sala?: string | null;
   profesor?: Profesor;
 }
 
@@ -129,6 +135,7 @@ export interface HorarioItemDetallado {
   bloque: string;
   tipo_actividad: TipoActividadHorario;
   titulo: string;
+  sala?: string | null;
   asignatura?: string;
   curso_id?: number | null;
   curso_nombre?: string | null;
@@ -166,4 +173,34 @@ export interface ResumenEstadisticas {
   total_grupos_colaborativos?: number;
   total_bloques_demandados: number;
   total_bloques_programados: number;
+}
+
+export interface RecomendacionItem {
+  id: string;
+  categoria: string;
+  titulo: string;
+  descripcion: string;
+  impacto: 'ALTO' | 'MEDIO' | 'OPTIMIZADO';
+  accion_sugerida: string;
+  tipo_accion: 'COMPACTAR_VENTANAS' | 'EQUILIBRAR_HORAS' | 'OPTIMIZAR_SOLVER' | 'VER_GRILLA' | 'REEMPLAZO' | 'INFO';
+  afectados: string[];
+}
+
+export interface RecomendacionesResponse {
+  score_rendimiento_global: number;
+  nivel: 'EXCELENTE' | 'BUENO' | 'MEJORABLE' | 'SIN_HORARIO';
+  resumen: string;
+  total_recomendaciones: number;
+  prioridad_alta: number;
+  prioridad_media: number;
+  optimizaciones_activas: number;
+  recomendaciones: RecomendacionItem[];
+  kpis: {
+    total_bloques_programados?: number;
+    total_docentes_evaluados?: number;
+    docentes_con_dias_libres?: number;
+    docentes_con_dias_cortos?: number;
+    total_ventanas_colegio?: number;
+    bloques_separados_90m?: number;
+  };
 }

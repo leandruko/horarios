@@ -16,11 +16,13 @@ import {
   formatearBloquesACronologico,
   formatearMinutos,
 } from '../types/horario';
+import { ModalClonarReemplazo } from './ModalClonarReemplazo';
 
 interface DashboardGestionProps {
   apiBaseUrl?: string;
   onGenerarHorarioYVer: () => void;
   onGenerarHorarioProfundo?: () => void;
+  onAutoConfigurarTodo?: () => void;
   onSeedDemo: () => Promise<void>;
   isLoading?: boolean;
 }
@@ -29,6 +31,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   apiBaseUrl = '/api-backend',
   onGenerarHorarioYVer,
   onGenerarHorarioProfundo,
+  onAutoConfigurarTodo,
   onSeedDemo,
   isLoading = false,
 }) => {
@@ -47,7 +50,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
 
   // Estados de carga y alertas
   const [cargandoDatos, setCargandoDatos] = useState<boolean>(false);
+  const [autoconfigurando, setAutoconfigurando] = useState<boolean>(false);
   const [alerta, setAlerta] = useState<{ tipo: 'exito' | 'error'; mensaje: string } | null>(null);
+
+  // Estado para gestión de reemplazos / licencias médicas
+  const [mostrarModalReemplazo, setMostrarModalReemplazo] = useState<boolean>(false);
+  const [profesorReemplazoId, setProfesorReemplazoId] = useState<number | null>(null);
+
+  const handleAbrirReemplazo = (profId: number) => {
+    setProfesorReemplazoId(profId);
+    setMostrarModalReemplazo(true);
+  };
 
   // Disparar notificación con react-hot-toast cada vez que se genera una alerta
   useEffect(() => {
@@ -74,7 +87,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   const [nuevoProfTipo, setNuevoProfTipo] = useState<TipoProfesor>('Regular');
   const [nuevoProfJornada, setNuevoProfJornada] = useState<'COMPLETA' | 'MAÑANA' | 'TARDE' | 'VESPERTINA'>('COMPLETA');
   const [nuevoProfBloquesNoDisp, setNuevoProfBloquesNoDisp] = useState<string>('');
-  const [nuevoProfBeneficioEpja, setNuevoProfBeneficioEpja] = useState<boolean>(true);
+  const [nuevoProfBeneficioEpja, setNuevoProfBeneficioEpja] = useState<boolean>(false);
   const [nuevoProfHoras, setNuevoProfHoras] = useState<number>(38);
   const [nuevoProfLey, setNuevoProfLey] = useState<number>(4);
   const [nuevoProfCoord, setNuevoProfCoord] = useState<number>(2);
@@ -117,15 +130,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   const [bandaBloques, setBandaBloques] = useState<number>(6);
   const [bandaPreferencia, setBandaPreferencia] = useState<'PRIMERA_HORA' | 'ULTIMA_HORA' | 'LIBRE'>('PRIMERA_HORA');
   const [bandaCursosIds, setBandaCursosIds] = useState<number[]>([]);
-  const [bandaItems, setBandaItems] = useState<Array<{ profesor_id: number; asignatura: string }>>([
-    { profesor_id: 0, asignatura: '' },
-    { profesor_id: 0, asignatura: '' },
+  const [bandaItems, setBandaItems] = useState<Array<{ profesor_id: number; asignatura: string; sala?: string }>>([
+    { profesor_id: 0, asignatura: '', sala: '' },
+    { profesor_id: 0, asignatura: '', sala: '' },
   ]);
 
   // 6. Grupo Colaborativo (Decreto 170)
   const [grupoNombre, setGrupoNombre] = useState<string>('Equipo Colaborativo Docente y PIE');
   const [grupoBloques, setGrupoBloques] = useState<number>(2);
+  const [grupoSala, setGrupoSala] = useState<string>('Sala de Profesores');
   const [grupoProfesoresIds, setGrupoProfesoresIds] = useState<number[]>([]);
+  const [editandoGrupoId, setEditandoGrupoId] = useState<number | null>(null);
 
   // --- ESTADOS DE FILTROS Y ORDENAMIENTO DEL PANEL DE GESTIÓN ---
   const [busquedaCargas, setBusquedaCargas] = useState<string>('');
@@ -401,7 +416,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       if (!res.ok) throw new Error('No se pudo auto-rellenar el saldo del docente.');
       setAlerta({
         tipo: 'exito',
-        mensaje: `✨ Saldo de horas/minutos no lectivos rellenado automáticamente para "${nombre}".`,
+        mensaje: `Saldo de horas/minutos no lectivos rellenado automáticamente para "${nombre}".`,
       });
       await cargarTodo();
     } catch (err: any) {
@@ -416,13 +431,38 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       if (!res.ok) throw new Error('No se pudieron auto-rellenar las horas faltantes.');
       setAlerta({
         tipo: 'exito',
-        mensaje: '✨ Horas y minutos restantes rellenados automáticamente con Trabajo Pedagógico y actividades no lectivas para todos los docentes.',
+        mensaje: 'Horas y minutos restantes rellenados automáticamente con Trabajo Pedagógico y actividades no lectivas para todos los docentes.',
       });
       await cargarTodo();
     } catch (err: any) {
       setAlerta({ tipo: 'error', mensaje: err.message });
     } finally {
       setCargandoDatos(false);
+    }
+  };
+
+  const handleAutoConfigurarLocal = async () => {
+    if (onAutoConfigurarTodo) {
+      onAutoConfigurarTodo();
+      return;
+    }
+    try {
+      setAutoconfigurando(true);
+      const res = await fetch(`${apiBaseUrl}/auto-configurar-todo`, { method: 'POST' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Error al autoconfigurar el colegio.');
+      }
+      setAlerta({
+        tipo: 'exito',
+        mensaje: 'Colegio autoconfigurado y horario generado exitosamente al 100% sin ventanas.',
+      });
+      await cargarTodo();
+      onGenerarHorarioYVer();
+    } catch (e: any) {
+      setAlerta({ tipo: 'error', mensaje: e.message });
+    } finally {
+      setAutoconfigurando(false);
     }
   };
 
@@ -563,7 +603,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
 
   // --- BANDA ELECTIVA HANDLERS ---
   const handleAddItemBanda = () => {
-    setBandaItems([...bandaItems, { profesor_id: 0, asignatura: '' }]);
+    setBandaItems([...bandaItems, { profesor_id: 0, asignatura: '', sala: '' }]);
   };
 
   const handleRemoveItemBanda = (idx: number) => {
@@ -596,6 +636,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
         items: itemsValidos.map((it) => ({
           profesor_id: Number(it.profesor_id),
           asignatura: it.asignatura.trim(),
+          sala: it.sala?.trim() || null,
         })),
       };
 
@@ -630,7 +671,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   };
 
   // --- GRUPO COLABORATIVO HANDLERS ---
-  const handleCrearGrupo = async (e: React.FormEvent) => {
+  const handleGuardarGrupo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!grupoNombre.trim()) {
       setAlerta({ tipo: 'error', mensaje: 'Indique el nombre del grupo colaborativo.' });
@@ -645,11 +686,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       const payload = {
         nombre: grupoNombre.trim(),
         bloques_semanales: Number(grupoBloques),
+        sala: grupoSala.trim() || 'Sala de Profesores',
         profesores_ids: grupoProfesoresIds,
       };
 
-      const res = await fetch(`${apiBaseUrl}/grupos-colaborativos`, {
-        method: 'POST',
+      const url = editandoGrupoId
+        ? `${apiBaseUrl}/grupos-colaborativos/${editandoGrupoId}`
+        : `${apiBaseUrl}/grupos-colaborativos`;
+      const method = editandoGrupoId ? 'PUT' : 'POST';
+
+      const res = await fetch(url, {
+        method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
@@ -659,13 +706,33 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
         throw new Error(errJson.detail || 'Error al guardar grupo colaborativo.');
       }
 
-      setAlerta({ tipo: 'exito', mensaje: 'Grupo colaborativo multi-docente registrado.' });
-      setGrupoNombre('Equipo Colaborativo');
-      setGrupoProfesoresIds([]);
+      setAlerta({
+        tipo: 'exito',
+        mensaje: editandoGrupoId
+          ? 'Equipo colaborativo actualizado correctamente.'
+          : 'Grupo colaborativo multi-docente registrado.',
+      });
+      handleCancelarEdicionGrupo();
       await cargarTodo();
     } catch (err: any) {
       setAlerta({ tipo: 'error', mensaje: err.message });
     }
+  };
+
+  const handleIniciarEdicionGrupo = (g: GrupoColaborativo) => {
+    setEditandoGrupoId(g.id);
+    setGrupoNombre(g.nombre);
+    setGrupoBloques(g.bloques_semanales || 2);
+    setGrupoSala(g.sala || 'Sala de Profesores');
+    setGrupoProfesoresIds(g.profesores ? g.profesores.map((p) => p.id) : []);
+  };
+
+  const handleCancelarEdicionGrupo = () => {
+    setEditandoGrupoId(null);
+    setGrupoNombre('Equipo Colaborativo');
+    setGrupoBloques(2);
+    setGrupoSala('Sala de Profesores');
+    setGrupoProfesoresIds([]);
   };
 
   const handleEliminarGrupo = async (id: number) => {
@@ -673,6 +740,9 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
     try {
       const res = await fetch(`${apiBaseUrl}/grupos-colaborativos/${id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('Error al eliminar grupo colaborativo.');
+      if (editandoGrupoId === id) {
+        handleCancelarEdicionGrupo();
+      }
       setAlerta({ tipo: 'exito', mensaje: 'Grupo colaborativo eliminado.' });
       await cargarTodo();
     } catch (err: any) {
@@ -698,13 +768,13 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   };
 
   return (
-    <div className="w-full max-w-7xl mx-auto p-4 md:p-6 space-y-6">
+    <div className="w-full max-w-[98%] mx-auto p-4 md:p-6 space-y-6">
       {/* Banner Superior & Métricas */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div>
             <div className="flex items-center gap-3">
-              <span className="text-3xl">⚙️</span>
+              <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm">CFG</div>
               <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
                 Panel de Configuración y Carga Escolar
               </h1>
@@ -718,41 +788,46 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
             <button
               onClick={handleCompletarJec}
               disabled={isLoading || cargandoDatos}
-              className="flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 active:scale-95 rounded-xl border border-emerald-300 transition-all disabled:opacity-50"
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-white hover:bg-emerald-50 rounded-lg border border-emerald-300 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
               title="Completa las cargas horarias de cada curso con talleres JEC hasta la salida oficial"
             >
-              <span>⚡</span>
               <span>Llenar Horas JEC hasta Salida</span>
             </button>
 
             <button
               onClick={onSeedDemo}
               disabled={isLoading || cargandoDatos}
-              className="flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 active:scale-95 rounded-xl border border-slate-300 transition-all disabled:opacity-50"
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
               title="Carga una institución completa chilena: Básica, Media, EPJA, electivos y equipo colaborativo"
             >
-              <span>🌱</span>
               <span>Cargar Colegio Demo</span>
             </button>
 
             <button
-              onClick={onGenerarHorarioYVer}
-              disabled={isLoading || cargandoDatos}
-              className="flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 active:scale-95 rounded-xl shadow-xs transition-all disabled:opacity-50"
-              title="Generación estándar rápida evaluando combinaciones en ~20 segundos"
+              onClick={handleAutoConfigurarLocal}
+              disabled={isLoading || cargandoDatos || autoconfigurando}
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+              title="Equilibra horas docentes, completa cargas JEC, resuelve horario y compacta ventanas a 0 en 1 solo paso"
             >
-              <span>⚡</span>
-              <span>Resolver Rápido (20s)</span>
+              <span>{autoconfigurando ? 'Autoconfigurando...' : 'Auto-Configurar y Generar'}</span>
+            </button>
+
+            <button
+              onClick={onGenerarHorarioYVer}
+              disabled={isLoading || cargandoDatos || autoconfigurando}
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-300 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+              title="Generación estándar rápida evaluando combinaciones en ~35 segundos"
+            >
+              <span>Resolver Rápido</span>
             </button>
 
             <button
               onClick={onGenerarHorarioProfundo || onGenerarHorarioYVer}
               disabled={isLoading || cargandoDatos}
-              className="flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-700 hover:to-pink-700 active:scale-95 rounded-xl shadow-md transition-all disabled:opacity-50"
+              className="flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
               title="Exploración profunda de 60 segundos con 8 hilos en paralelo: evalúa miles de combinaciones para compactar al máximo y minimizar ventanas"
             >
-              <span>✨</span>
-              <span>{isLoading ? 'Optimizando combinaciones...' : '🌟 Optimización Profunda (1 min)'}</span>
+              <span>{isLoading ? 'Optimizando combinaciones...' : 'Optimización Profunda (1 min)'}</span>
             </button>
           </div>
         </div>
@@ -808,7 +883,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
         >
-          <span>📚 Asignaciones & Co-Docencia</span>
+          <span>Asignaciones & Co-Docencia</span>
           <span className="px-2 py-0.5 text-[10px] rounded-full bg-slate-100 text-slate-700 font-bold">
             {cargas.length}
           </span>
@@ -821,7 +896,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
         >
-          <span>🎓 Electivos (3° y 4° Medio)</span>
+          <span>Electivos (3° y 4° Medio)</span>
           <span className="px-2 py-0.5 text-[10px] rounded-full bg-indigo-100 text-indigo-800 font-bold">
             {bandas.length}
           </span>
@@ -834,7 +909,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
         >
-          <span>👥 Colaborativo (Dec. 170)</span>
+          <span>Colaborativo (Dec. 170)</span>
           <span className="px-2 py-0.5 text-[10px] rounded-full bg-sky-100 text-sky-800 font-bold">
             {grupos.length}
           </span>
@@ -847,7 +922,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
         >
-          <span>👤 Desglose Contractual Docente</span>
+          <span>Desglose Contractual Docente</span>
           <span className="px-2 py-0.5 text-[10px] rounded-full bg-amber-100 text-amber-800 font-bold">
             {profesores.length}
           </span>
@@ -860,7 +935,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
         >
-          <span>🏫 Cursos</span>
+          <span>Cursos</span>
           <span className="px-2 py-0.5 text-[10px] rounded-full bg-slate-100 text-slate-700 font-bold">
             {cursos.length}
           </span>
@@ -873,7 +948,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
         >
-          <span>📖 Catálogo Materias</span>
+          <span>Catálogo Materias</span>
           <span className="px-2 py-0.5 text-[10px] rounded-full bg-slate-100 text-slate-700 font-bold">
             {materias.length}
           </span>
@@ -973,7 +1048,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     Bloques Semanales (45 min c/u)
                   </label>
                   <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-200">
-                    ⏱️ {cargaBloquesTotales} blq = {formatearBloquesACronologico(cargaBloquesTotales)}
+                    Total: {cargaBloquesTotales} blq = {formatearBloquesACronologico(cargaBloquesTotales)}
                   </span>
                 </div>
                 <input
@@ -1000,7 +1075,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     className="w-4 h-4 text-purple-600 rounded focus:ring-purple-500"
                   />
                   <span className="text-xs font-bold text-purple-900">
-                    🤝 Incluye Co-Docencia PIE / Aula de Recursos
+                    Incluye Co-Docencia PIE / Aula de Recursos
                   </span>
                 </label>
               </div>
@@ -1029,7 +1104,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[10px] font-semibold text-purple-900 mb-0.5">
-                        🤝 Co-Docencia (Aula)
+                        Co-Docencia (Aula)
                       </label>
                       <input
                         type="number"
@@ -1042,7 +1117,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] font-semibold text-purple-900 mb-0.5">
-                        🏫 Aula de Recursos (AR)
+                        Aula de Recursos (AR)
                       </label>
                       <input
                         type="number"
@@ -1082,7 +1157,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
-                    placeholder="🔍 Buscar asignatura, curso o docente..."
+                    placeholder="Buscar asignatura, curso o docente..."
                     value={busquedaCargas}
                     onChange={(e) => setBusquedaCargas(e.target.value)}
                     className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 w-60 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -1111,7 +1186,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   onChange={(e) => setFiltroCargaCursoId(e.target.value)}
                   className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-slate-800 font-medium"
                 >
-                  <option value="">🏫 Todos los cursos</option>
+                  <option value="">Todos los cursos</option>
                   {[...cursos]
                     .sort((a, b) => getOrdenEscolar(a.nombre) - getOrdenEscolar(b.nombre))
                     .map((c) => (
@@ -1126,7 +1201,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   onChange={(e) => setFiltroCargaProfId(e.target.value)}
                   className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-slate-800 font-medium max-w-52"
                 >
-                  <option value="">👩‍🏫 Todos los docentes</option>
+                  <option value="">Todos los docentes</option>
                   {[...profesores]
                     .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
                     .map((p) => (
@@ -1141,9 +1216,9 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   onChange={(e) => setFiltroCargaPie(e.target.value as any)}
                   className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-slate-800 font-medium"
                 >
-                  <option value="TODOS">🤝 Con y Sin PIE</option>
-                  <option value="CON_PIE">⭐ Solo con apoyo PIE</option>
-                  <option value="SIN_PIE">👤 Solo aula regular</option>
+                  <option value="TODOS">Con y Sin PIE</option>
+                  <option value="CON_PIE">Solo con apoyo PIE</option>
+                  <option value="SIN_PIE">Solo aula regular</option>
                 </select>
 
                 <div className="flex items-center gap-1.5 ml-auto">
@@ -1203,7 +1278,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                           {cg.bloques_co_docencia > 0 ? (
                             <div className="inline-flex flex-col items-center">
                               <span className="font-bold text-purple-900 bg-purple-100/90 px-2.5 py-0.5 rounded-full border border-purple-300 shadow-2xs">
-                                🤝 {cg.bloques_co_docencia} blq
+                                Co-doc: {cg.bloques_co_docencia} blq
                               </span>
                               <span className="text-[10px] font-semibold text-purple-700 mt-0.5">
                                 {formatearBloquesACronologico(cg.bloques_co_docencia)}
@@ -1217,7 +1292,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                           {cg.bloques_aula_recursos > 0 ? (
                             <div className="inline-flex flex-col items-center">
                               <span className="font-bold text-emerald-900 bg-emerald-100/90 px-2.5 py-0.5 rounded-full border border-emerald-300 shadow-2xs">
-                                🏫 {cg.bloques_aula_recursos} blq
+                                AR: {cg.bloques_aula_recursos} blq
                               </span>
                               <span className="text-[10px] font-semibold text-emerald-700 mt-0.5">
                                 {formatearBloquesACronologico(cg.bloques_aula_recursos)}
@@ -1229,12 +1304,12 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                         </td>
                         <td className="py-2.5 px-3 space-y-1">
                           <div className="font-medium text-slate-900 flex items-center gap-1.5">
-                            <span className="text-slate-500">👤</span>
+                            
                             <span className="truncate">{cg.profesor_regular?.nombre}</span>
                           </div>
                           {cg.profesor_pie && (
                             <div className="text-[11px] text-purple-900 font-bold bg-purple-50/80 px-2 py-0.5 rounded-lg border border-purple-200/80 flex items-center gap-1.5">
-                              <span>⭐</span>
+                              
                               <span className="truncate">PIE: {cg.profesor_pie?.nombre}</span>
                             </div>
                           )}
@@ -1245,7 +1320,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                             className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-1.5 rounded-lg transition-colors cursor-pointer"
                             title="Eliminar asignación"
                           >
-                            🗑️
+                            Eliminar
                           </button>
                         </td>
                       </tr>
@@ -1304,9 +1379,9 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     onChange={(e) => setBandaPreferencia(e.target.value as any)}
                     className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 font-semibold"
                   >
-                    <option value="PRIMERA_HORA">🌅 Primera hora (08:00 - 09:30)</option>
-                    <option value="ULTIMA_HORA">🌇 Última hora</option>
-                    <option value="LIBRE">🔄 Libre</option>
+                    <option value="PRIMERA_HORA">Primera hora (08:00 - 09:30)</option>
+                    <option value="ULTIMA_HORA">Última hora</option>
+                    <option value="LIBRE">Libre</option>
                   </select>
                 </div>
               </div>
@@ -1383,6 +1458,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                         className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-800"
                         required
                       />
+                      <input
+                        type="text"
+                        placeholder="Espacio / Sala (ej: Lab. Ciencias, Taller Artes...)"
+                        value={item.sala || ''}
+                        onChange={(e) => {
+                          const updated = [...bandaItems];
+                          updated[idx].sala = e.target.value;
+                          setBandaItems(updated);
+                        }}
+                        className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-800"
+                      />
                       <select
                         value={item.profesor_id}
                         onChange={(e) => {
@@ -1436,7 +1522,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="text-lg">🎓</span>
+                        
                         <h4 className="font-bold text-slate-900 text-sm">{b.nombre}</h4>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300">
                           {b.bloques_semanales} bloques / semana
@@ -1453,17 +1539,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 font-semibold">
                         {b.preferencia_horario === 'PRIMERA_HORA'
-                          ? '🌅 Primera hora (08:00 - 09:30)'
+                          ? 'Primera hora (08:00 - 09:30)'
                           : b.preferencia_horario === 'ULTIMA_HORA'
-                            ? '🌇 Última hora'
-                            : '🔄 Libre'}
+                            ? 'Última hora'
+                            : 'Libre'}
                       </span>
                       <button
                         onClick={() => handleEliminarBanda(b.id)}
                         className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-1.5 rounded-lg transition-colors"
                         title="Eliminar banda electiva"
                       >
-                        🗑️
+                        Eliminar
                       </button>
                     </div>
                   </div>
@@ -1477,11 +1563,16 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                       {b.items?.map((it) => (
                         <div
                           key={it.id}
-                          className="p-3 bg-gradient-to-br from-indigo-50/60 to-purple-50/60 rounded-xl border border-indigo-100"
+                          className="p-3 bg-indigo-50 rounded-xl border border-indigo-100"
                         >
                           <div className="font-bold text-xs text-indigo-950 truncate">{it.asignatura}</div>
+                          {it.sala && (
+                            <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-indigo-900 bg-white/95 border border-indigo-200 px-2 py-0.5 rounded shadow-2xs">
+                              <span>Sala:</span> {it.sala}
+                            </div>
+                          )}
                           <div className="text-[11px] text-slate-600 mt-1 truncate">
-                            👤 {it.profesor?.nombre || `Profesor ID ${it.profesor_id}`}
+                            {it.profesor?.nombre || `Profesor ID ${it.profesor_id}`}
                           </div>
                         </div>
                       ))}
@@ -1500,14 +1591,29 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       {tabActiva === 'colaborativo' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">Nuevo Equipo Colaborativo</h3>
-              <p className="text-xs text-slate-500">
-                Planificación conjunta Decreto 170 o departamentos. El solver reunirá a todos los profesores miembros en el mismo bloque sin alumnos ni topes.
-              </p>
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editandoGrupoId ? 'Editar Equipo Colaborativo' : 'Nuevo Equipo Colaborativo'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {editandoGrupoId
+                    ? 'Modifica el nombre, bloques, sala de reunión o docentes miembros.'
+                    : 'Planificación conjunta Decreto 170. El solver reunirá a todos los profesores miembros en el mismo bloque sin alumnos ni topes.'}
+                </p>
+              </div>
+              {editandoGrupoId && (
+                <button
+                  type="button"
+                  onClick={handleCancelarEdicionGrupo}
+                  className="text-xs font-semibold px-2.5 py-1 text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                >
+                  ✕ Cancelar
+                </button>
+              )}
             </div>
 
-            <form onSubmit={handleCrearGrupo} className="space-y-4">
+            <form onSubmit={handleGuardarGrupo} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Nombre del Equipo *</label>
                 <input
@@ -1515,7 +1621,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   placeholder="Ej: Equipo Colaborativo PIE y Asignaturas Media"
                   value={grupoNombre}
                   onChange={(e) => setGrupoNombre(e.target.value)}
-                  className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800"
+                  className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   required
                 />
               </div>
@@ -1528,7 +1634,19 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   max={6}
                   value={grupoBloques}
                   onChange={(e) => setGrupoBloques(Number(e.target.value))}
-                  className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 font-bold"
+                  className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-800 font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Espacio / Sala de Reunión *</label>
+                <input
+                  type="text"
+                  placeholder="Ej: Sala de Profesores, Sala UTP, Biblioteca CRA..."
+                  value={grupoSala}
+                  onChange={(e) => setGrupoSala(e.target.value)}
+                  className="w-full text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   required
                 />
               </div>
@@ -1537,7 +1655,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   Docentes Convocados a Coincidir (Mínimo 2) *
                 </label>
-                <div className="space-y-2 p-3 bg-slate-50 rounded-xl border border-slate-200 max-h-56 overflow-y-auto">
+                <div className="space-y-2 p-3 bg-slate-50 rounded-lg border border-slate-200 max-h-56 overflow-y-auto">
                   {profesores.map((p) => {
                     const isSelected = grupoProfesoresIds.includes(p.id);
                     return (
@@ -1552,12 +1670,13 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                               setGrupoProfesoresIds(grupoProfesoresIds.filter((id) => id !== p.id));
                             }
                           }}
-                          className="w-4 h-4 text-sky-600 rounded"
+                          className="w-4 h-4 text-indigo-600 rounded"
                         />
                         <span className="truncate">{p.nombre}</span>
                         <span
-                          className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${p.tipo === 'PIE' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'
-                            }`}
+                          className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
+                            p.tipo === 'PIE' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'
+                          }`}
                         >
                           {p.tipo}
                         </span>
@@ -1567,13 +1686,28 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={cargandoDatos}
-                className="w-full py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-xl text-xs shadow transition-all"
-              >
-                + Crear Equipo Colaborativo
-              </button>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={cargandoDatos}
+                  className={`flex-1 py-2.5 px-4 text-white font-semibold rounded-lg text-sm shadow-sm transition-all cursor-pointer ${
+                    editandoGrupoId
+                      ? 'bg-indigo-600 hover:bg-indigo-700'
+                      : 'bg-slate-900 hover:bg-slate-800'
+                  }`}
+                >
+                  {editandoGrupoId ? 'Guardar Cambios del Equipo' : '+ Crear Equipo Colaborativo'}
+                </button>
+                {editandoGrupoId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelarEdicionGrupo}
+                    className="py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-sm transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                )}
+              </div>
             </form>
           </div>
 
@@ -1593,44 +1727,85 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 No hay equipos colaborativos registrados. Crea uno o pulsa 'Cargar Colegio Demo'.
               </div>
             ) : (
-              grupos.map((g) => (
-                <div key={g.id} className="bg-white rounded-2xl shadow-sm border border-sky-200 p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="text-lg">👥</span>
-                      <h4 className="font-bold text-slate-900 text-sm">{g.nombre}</h4>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300">
-                        {g.bloques_semanales} bloques semanales
-                      </span>
-                    </div>
+              grupos.map((g) => {
+                const estaEditandoEste = editandoGrupoId === g.id;
 
-                    <button
-                      onClick={() => handleEliminarGrupo(g.id)}
-                      className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-1.5 rounded-lg transition-colors"
-                      title="Eliminar grupo colaborativo"
-                    >
-                      🗑️
-                    </button>
-                  </div>
+                return (
+                  <div
+                    key={g.id}
+                    className={`bg-white rounded-xl shadow-sm p-5 space-y-3 transition-all border ${
+                      estaEditandoEste
+                        ? 'border-indigo-400 ring-2 ring-indigo-200 bg-indigo-50/20'
+                        : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-bold text-slate-900 text-sm">{g.nombre}</h4>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-100 text-sky-800 border border-sky-300">
+                          {g.bloques_semanales} bloques semanales
+                        </span>
+                        {g.sala && (
+                          <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-300">
+                            Sala: {g.sala}
+                          </span>
+                        )}
+                        {estaEditandoEste && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-600 text-white">
+                            Editando ahora
+                          </span>
+                        )}
+                      </div>
 
-                  <div>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1.5">
-                      Profesores que coinciden simultáneamente:
-                    </span>
-                    <div className="flex flex-wrap gap-2">
-                      {g.profesores?.map((prof) => (
-                        <div
-                          key={prof.id}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 font-semibold"
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleIniciarEdicionGrupo(g)}
+                          className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                            estaEditandoEste
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                          }`}
+                          title="Editar nombre, bloques, sala o integrantes de este equipo"
                         >
-                          <span>{prof.tipo === 'PIE' ? '⭐' : '👤'}</span>
-                          <span>{prof.nombre}</span>
-                        </div>
-                      ))}
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEliminarGrupo(g.id)}
+                          className="text-xs font-medium text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-3 py-1.5 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                          title="Eliminar grupo colaborativo"
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1.5">
+                        Profesores que coinciden simultáneamente ({g.profesores?.length || 0}):
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {g.profesores?.map((prof) => (
+                          <div
+                            key={prof.id}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-800 font-medium"
+                          >
+                            <span>{prof.nombre}</span>
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
+                                prof.tipo === 'PIE' ? 'bg-purple-100 text-purple-800' : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {prof.tipo}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -1673,7 +1848,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                       }`}
                   >
-                    👤 Regular
+                    Regular
                   </button>
                   <button
                     type="button"
@@ -1683,7 +1858,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                         : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                       }`}
                   >
-                    🤝 PIE (Diferencial)
+                    PIE (Diferencial)
                   </button>
                 </div>
               </div>
@@ -1695,16 +1870,16 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   onChange={(e) => setNuevoProfJornada(e.target.value as any)}
                   className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 font-semibold"
                 >
-                  <option value="COMPLETA">☀️ Jornada Completa Diurna (08:00 - 16:55)</option>
-                  <option value="MAÑANA">🌅 Solo Mañana (Ej: Educadora Kínder 08:00 - 13:10)</option>
-                  <option value="TARDE">🌇 Solo Tarde (Ej: Educadora Pre-Kínder 13:50 - 18:00)</option>
-                  <option value="VESPERTINA">🌙 Solo Vespertina EPJA (18:00 - 20:15)</option>
+                  <option value="COMPLETA">Jornada Completa Diurna (08:00 - 16:55)</option>
+                  <option value="MAÑANA">Solo Mañana (Ej: Educadora Kínder 08:00 - 13:10)</option>
+                  <option value="TARDE">Solo Tarde (Ej: Educadora Pre-Kínder 13:50 - 18:00)</option>
+                  <option value="VESPERTINA">Solo Vespertina EPJA (18:00 - 20:15)</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  🚫 Restricción de Disponibilidad (Entrada tarde / Salida temprana)
+                  Restricción de Disponibilidad (Entrada tarde / Salida temprana)
                 </label>
                 <input
                   type="text"
@@ -1727,7 +1902,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     className="mt-0.5 rounded text-amber-600 focus:ring-amber-500"
                   />
                   <div>
-                    <span className="block font-bold text-amber-950">✨ Beneficio Entrada Tardía EPJA</span>
+                    <span className="block font-bold text-amber-950">Beneficio Entrada Tardía EPJA</span>
                     <span className="text-[11px] text-slate-600 font-normal leading-tight block mt-0.5">
                       Evita programar clases a primera hora (08:00 AM) y prioriza ubicar sus electivos/talleres en la tarde para evitar esperas no pagadas antes del turno vespertino.
                     </span>
@@ -1753,7 +1928,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               {/* Desglose No Lectivo Institucional */}
               <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-200 space-y-2.5">
                 <span className="block text-[11px] font-bold text-amber-950 uppercase">
-                  📜 Desglose No Lectivo (Contrato)
+                  Desglose No Lectivo (Contrato)
                 </span>
 
                 <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1834,11 +2009,11 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     className="px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition whitespace-nowrap"
                     title="Rellena automáticamente las horas y minutos restantes de todos los profesores usando Trabajo Pedagógico y Recreo sin modificar las clases"
                   >
-                    ✨ Auto-rellenar Horas Faltantes (Todos)
+                    Auto-rellenar Horas Faltantes (Todos)
                   </button>
                   <input
                     type="text"
-                    placeholder="🔍 Buscar docente por nombre..."
+                    placeholder="Buscar docente por nombre..."
                     value={busquedaProfs}
                     onChange={(e) => setBusquedaProfs(e.target.value)}
                     className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 w-52 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -1866,9 +2041,9 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   onChange={(e) => setFiltroProfTipo(e.target.value as any)}
                   className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-slate-800 font-medium"
                 >
-                  <option value="TODOS">👥 Todos los tipos</option>
-                  <option value="Regular">👤 Solo Docentes Titulares</option>
-                  <option value="PIE">⭐ Solo Educadoras PIE</option>
+                  <option value="TODOS">Todos los tipos</option>
+                  <option value="Regular">Solo Docentes Titulares</option>
+                  <option value="PIE">Solo Educadoras PIE</option>
                 </select>
 
                 <select
@@ -1876,10 +2051,10 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                   onChange={(e) => setFiltroProfEstado(e.target.value as any)}
                   className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-slate-800 font-medium"
                 >
-                  <option value="TODOS">📊 Todos los estados</option>
-                  <option value="EQUILIBRADO">✓ Equilibrados</option>
-                  <option value="POR_ASIGNAR">⚠️ Con horas por asignar</option>
-                  <option value="SOBREASIGNADO">🚨 Sobreasignados</option>
+                  <option value="TODOS">Todos los estados</option>
+                  <option value="EQUILIBRADO">Equilibrados</option>
+                  <option value="POR_ASIGNAR">Con horas por asignar</option>
+                  <option value="SOBREASIGNADO">Sobreasignados</option>
                 </select>
 
                 <div className="flex items-center gap-1.5 ml-auto">
@@ -2006,8 +2181,8 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 }
                                 className="text-[11px] font-bold bg-slate-50 border border-slate-300 rounded-lg px-2 py-1"
                               >
-                                <option value="Regular">👤 Docente Titular</option>
-                                <option value="PIE">⭐ Docente PIE</option>
+                                <option value="Regular">Docente Titular</option>
+                                <option value="PIE">Docente PIE</option>
                               </select>
                               <select
                                 value={editProfForm.jornada_laboral}
@@ -2016,10 +2191,10 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 }
                                 className="text-[11px] font-semibold bg-slate-50 border border-slate-300 rounded-lg px-2 py-1"
                               >
-                                <option value="COMPLETA">☀️ Completa</option>
-                                <option value="MAÑANA">🌅 Mañana</option>
-                                <option value="TARDE">🌇 Tarde</option>
-                                <option value="VESPERTINA">🌙 Vespertina</option>
+                                <option value="COMPLETA">Completa</option>
+                                <option value="MAÑANA">Mañana</option>
+                                <option value="TARDE">Tarde</option>
+                                <option value="VESPERTINA">Vespertina</option>
                               </select>
                               <label className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-950 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg cursor-pointer">
                                 <input
@@ -2030,14 +2205,14 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                   }
                                   className="rounded text-amber-600 focus:ring-amber-500"
                                 />
-                                <span>✨ Beneficio Entrada Tardía EPJA</span>
+                                <span>Beneficio Entrada Tardía EPJA</span>
                               </label>
                             </div>
                           </div>
                         ) : (
                           <>
                             <div className="flex items-center gap-1.5">
-                              <span className="text-base">{p.tipo === 'PIE' ? '⭐' : '👤'}</span>
+                              
                               <h4 className="font-bold text-slate-900 text-sm truncate">{p.nombre}</h4>
                             </div>
                             <div className="flex flex-wrap gap-1 mt-1">
@@ -2052,16 +2227,16 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                               </span>
                               <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
                                 {p.jornada_laboral === 'MAÑANA'
-                                  ? '🌅 Mañana'
+                                  ? 'Mañana'
                                   : p.jornada_laboral === 'TARDE'
-                                    ? '🌇 Tarde'
+                                    ? 'Tarde'
                                     : p.jornada_laboral === 'VESPERTINA'
-                                      ? '🌙 Vespertina'
-                                      : '☀️ Completa'}
+                                      ? 'Vespertina'
+                                      : 'Completa'}
                               </span>
                               {p.beneficio_epja_ingreso_tardio === true && (
                                 <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                  ✨ Entrada Tardía
+                                  Entrada Tardía
                                 </span>
                               )}
                             </div>
@@ -2070,7 +2245,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 className="text-[9px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded px-1.5 py-0.5 mt-1 truncate max-w-[240px]"
                                 title={`Restricciones: ${p.bloques_no_disponibles}`}
                               >
-                                🚫 {p.bloques_no_disponibles}
+                                No disp: {p.bloques_no_disponibles}
                               </div>
                             )}
                           </>
@@ -2084,7 +2259,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                             className="text-[11px] font-bold px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition"
                             title="Rellenar automáticamente las horas y minutos restantes con Trabajo Pedagógico"
                           >
-                            ✨ Rellenar
+                            Rellenar
                           </button>
                         )}
                         {!isEditing && (
@@ -2093,7 +2268,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                             className="text-xs font-bold px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition"
                             title="Editar desglose en horas y minutos"
                           >
-                            ✏️ Editar
+                            Editar
+                          </button>
+                        )}
+                        {!isEditing && (
+                          <button
+                            type="button"
+                            onClick={() => handleAbrirReemplazo(p.id)}
+                            className="text-[11px] font-bold px-2 py-1 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 transition cursor-pointer"
+                            title="Clonar horario para docente de reemplazo por licencia médica"
+                          >
+                            Reemplazo
                           </button>
                         )}
                         <button
@@ -2101,7 +2286,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                           className="text-rose-400 hover:text-rose-600 text-xs p-1"
                           title="Eliminar docente"
                         >
-                          🗑️
+                          Eliminar
                         </button>
                       </div>
                     </div>
@@ -2143,7 +2328,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                           }`}
                         >
                           {minDiferencia === 0
-                            ? '✓ Equilibrado (0m)'
+                            ? 'Equilibrado (0m)'
                             : minDiferencia < 0
                               ? `Faltan ${formatearMinutos(Math.abs(minDiferencia))}`
                               : `Sobran +${formatearMinutos(minDiferencia)}`}
@@ -2170,7 +2355,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                         <div className="rounded-xl overflow-hidden border border-emerald-300 shadow-2xs">
                           <div className="bg-emerald-200/80 px-3 py-1.5 flex items-center justify-between border-b border-emerald-300">
                             <span className="text-[11px] font-extrabold text-emerald-950 uppercase tracking-wide">
-                              ✏️ DESGLOSE CARGA HORARIA (Horas y Minutos)
+                              DESGLOSE CARGA HORARIA (Horas y Minutos)
                             </span>
                             <button
                               type="button"
@@ -2191,7 +2376,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                               className="text-[10px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white px-2 py-0.5 rounded-lg transition"
                               title="Calcula automáticamente las horas y minutos restantes para completar el contrato y los asigna a Trabajo Pedagógico"
                             >
-                              ✨ Rellenar saldo en Trab. Pedagógico
+                              Rellenar saldo en Trab. Pedagógico
                             </button>
                           </div>
 
@@ -2255,7 +2440,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
 
                         <div>
                           <label className="block text-[10px] text-slate-700 font-semibold mb-0.5">
-                            🚫 Bloques No Disponibles (Día|Bloque separados por coma)
+                            Bloques No Disponibles (Día|Bloque separados por coma)
                           </label>
                           <input
                             type="text"
@@ -2288,7 +2473,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                             onClick={() => handleGuardarEdicionProfesor(p.id)}
                             className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs"
                           >
-                            {guardandoProfEdit ? 'Guardando...' : '💾 Guardar Desglose'}
+                            {guardandoProfEdit ? 'Guardando...' : 'Guardar Desglose'}
                           </button>
                         </div>
                       </div>
@@ -2402,10 +2587,10 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 }}
                                 className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 font-semibold"
                               >
-                                <option value="Parvularia">🧸 Educación Parvularia (Kínder / Pre-Kínder)</option>
-                                <option value="Basica">🎒 Educación Básica (Diurno)</option>
-                                <option value="Media">🎓 Educación Media (Diurno)</option>
-                                <option value="EPJA">🌙 EPJA Adultos (Vespertino 18:00 - 20:15)</option>
+                                <option value="Parvularia">Educación Parvularia (Kínder / Pre-Kínder)</option>
+                                <option value="Basica">Educación Básica (Diurno)</option>
+                                <option value="Media">Educación Media (Diurno)</option>
+                                <option value="EPJA">EPJA Adultos (Vespertino 18:00 - 20:15)</option>
                               </select>
                             </div>
 
@@ -2416,10 +2601,10 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 onChange={(e) => setNuevoCursoJornada(e.target.value as any)}
                                 className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 font-semibold"
                               >
-                                <option value="MAÑANA">🌅 Jornada Mañana (Kínder: Bloques 1 a 6 | 08:00 - 13:10)</option>
-                                <option value="TARDE">🌇 Jornada Tarde (Pre-Kínder: Bloques 7 a 10 | 13:50 - 18:00)</option>
-                                <option value="COMPLETA">☀️ Jornada Completa (Básica/Media: Bloques 1 a 9)</option>
-                                <option value="VESPERTINA">🌙 Jornada Vespertina (EPJA: Bloques 11 y 12 | 18:00 - 20:15)</option>
+                                <option value="MAÑANA">Jornada Mañana (Kínder: Bloques 1 a 6 | 08:00 - 13:10)</option>
+                                <option value="TARDE">Jornada Tarde (Pre-Kínder: Bloques 7 a 10 | 13:50 - 18:00)</option>
+                                <option value="COMPLETA">Jornada Completa (Básica/Media: Bloques 1 a 9)</option>
+                                <option value="VESPERTINA">Jornada Vespertina (EPJA: Bloques 11 y 12 | 18:00 - 20:15)</option>
                               </select>
                             </div>
 
@@ -2440,7 +2625,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                             <div className="flex flex-wrap items-center gap-2 text-xs">
                               <input
                                 type="text"
-                                placeholder="🔍 Buscar curso..."
+                                placeholder="Buscar curso..."
                                 value={busquedaCursos}
                                 onChange={(e) => setBusquedaCursos(e.target.value)}
                                 className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1 w-36"
@@ -2482,19 +2667,19 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                         }`}
                                     >
                                       {c.nivel === 'Parvularia'
-                                        ? '🧸 Parvularia'
+                                        ? 'Parvularia'
                                         : c.nivel === 'EPJA'
-                                          ? '🌙 EPJA (Vespertino)'
+                                          ? 'EPJA (Vespertino)'
                                           : c.nivel}
                                     </span>
                                     <span className="px-2 py-0.5 rounded-full font-semibold text-[10px] bg-slate-100 text-slate-700 border border-slate-200">
                                       {c.jornada === 'MAÑANA'
-                                        ? '🌅 Mañana'
+                                        ? 'Mañana'
                                         : c.jornada === 'TARDE'
-                                          ? '🌇 Tarde'
+                                          ? 'Tarde'
                                           : c.jornada === 'VESPERTINA'
-                                            ? '🌙 Vespertina'
-                                            : '☀️ Completa'}
+                                            ? 'Vespertina'
+                                            : 'Completa'}
                                     </span>
                                   </td>
                                   <td className="py-3 px-4 text-right">
@@ -2503,7 +2688,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                       className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-1.5 rounded-lg transition-colors"
                                       title="Eliminar curso"
                                     >
-                                      🗑️
+                                      Eliminar
                                     </button>
                                   </td>
                                 </tr>
@@ -2565,7 +2750,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                             <div className="flex flex-wrap items-center gap-2 text-xs">
                               <input
                                 type="text"
-                                placeholder="🔍 Buscar asignatura..."
+                                placeholder="Buscar asignatura..."
                                 value={busquedaMaterias}
                                 onChange={(e) => setBusquedaMaterias(e.target.value)}
                                 className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1 w-40"
@@ -2609,6 +2794,19 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                           </table>
                         </div>
                       </div>
+                    )}
+
+                    {/* Modal para Clonar Horario a Reemplazante por Licencia Médica */}
+                    {mostrarModalReemplazo && (
+                      <ModalClonarReemplazo
+                        isOpen={mostrarModalReemplazo}
+                        onClose={() => setMostrarModalReemplazo(false)}
+                        apiBaseUrl={apiBaseUrl}
+                        profesorPreseleccionadoId={profesorReemplazoId}
+                        onReemplazoCreado={async () => {
+                          await cargarTodo();
+                        }}
+                      />
                     )}
                   </div>
                 );

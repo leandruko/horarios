@@ -87,6 +87,7 @@ class Curso(Base):
     nombre = Column(String(80), nullable=False)   # Ej: "Pre-Kínder A", "Kínder A", "7° Básico A", "3° Medio B", "EPJA Nivel 1"
     nivel = Column(String(30), nullable=False)    # 'Parvularia', 'Basica', 'Media', 'EPJA'
     jornada = Column(String(30), nullable=False, default="COMPLETA")  # 'MAÑANA', 'TARDE', 'COMPLETA', 'VESPERTINA'
+    sala = Column(String(100), nullable=True)     # Ej: "Sala 1° Básico", "Sala 3° Medio"
 
     cargas = relationship("CargaAcademica", back_populates="curso", cascade="all, delete-orphan")
     bandas_electivas = relationship(
@@ -118,6 +119,7 @@ class CargaAcademica(Base):
     profesor_pie_id = Column(Integer, ForeignKey("profesores.id"), nullable=True)
     curso_id = Column(Integer, ForeignKey("cursos.id"), nullable=False)
     asignatura = Column(String(100), nullable=False)
+    sala = Column(String(100), nullable=True)     # Espacio específico (ej: "Gimnasio", "Lab. Ciencias") si difiere de la sala del curso
 
     # Desglose de horas pedagógicas
     bloques_totales = Column(Integer, nullable=False, default=4)
@@ -146,6 +148,7 @@ class GrupoColaborativo(Base):
     id = Column(Integer, primary_key=True, index=True)
     nombre = Column(String(100), nullable=False)  # Ej: "Colaborativo 3° y 4° Medio", "Colaborativo Lenguaje Básica"
     bloques_semanales = Column(Integer, nullable=False, default=2)
+    sala = Column(String(100), nullable=True, default="Sala de Profesores")  # Ej: "Sala de Profesores", "Sala de Reuniones UTP", "Biblioteca CRA"
 
     profesores = relationship(
         "Profesor",
@@ -184,6 +187,7 @@ class BandaElectivaItem(Base):
     banda_id = Column(Integer, ForeignKey("bandas_electivas.id", ondelete="CASCADE"), nullable=False)
     profesor_id = Column(Integer, ForeignKey("profesores.id"), nullable=False)
     asignatura = Column(String(100), nullable=False)  # Ej: "Biología Celular", "Taller de Literatura", "Límites y Derivadas"
+    sala = Column(String(100), nullable=True)          # Ej: "Laboratorio de Ciencias", "Taller de Artes", "Lab. Computación"
 
     banda = relationship("BandaElectiva", back_populates="items")
     profesor = relationship("Profesor")
@@ -213,6 +217,7 @@ class HorarioGenerado(Base):
     )  # 'CLASE_REGULAR', 'CO_DOCENCIA', 'AULA_RECURSOS', 'ELECTIVO', 'TRABAJO_COLABORATIVO', 'LEY_20903', 'REUNION_COORDINACION', 'ATENCION_APODERADOS', 'TRABAJO_PEDAGOGICO'
 
     titulo = Column(String(150), nullable=False)
+    sala = Column(String(100), nullable=True)  # Espacio / Sala asignada (ej: "Lab. Ciencias", "Sala de Profesores", "Sala 3° Medio")
 
     carga_academica = relationship("CargaAcademica", back_populates="horarios")
     profesor = relationship("Profesor", foreign_keys=[profesor_id])

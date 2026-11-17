@@ -111,7 +111,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
       </div>
     </div>
     <div class="badge-aprobado">
-      <div>🛡️ ESTADO OFICIAL</div>
+      <div>ESTADO OFICIAL</div>
       <div style="font-size: 13px;">${data.estado_certificacion}</div>
       <div style="font-size: 10px; font-weight: 600;">Score Global: ${data.score_global}%</div>
     </div>
@@ -149,7 +149,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
   </div>
 
   <div class="seccion">
-    <div class="seccion-titulo">📋 Observaciones & Dictamen Técnico Pedagógico (UTP)</div>
+    <div class="seccion-titulo">Observaciones & Dictamen Técnico Pedagógico (UTP)</div>
     ${data.recomendaciones_utp.map((r) => `<p style="margin: 3px 0; font-size: 10.5px;">• ${r}</p>`).join('')}
   </div>
 
@@ -157,7 +157,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
     data.alertas_criticas.length > 0
       ? `
   <div class="seccion">
-    <div class="seccion-titulo">⚠️ Puntos de Atención Preventiva ante Fiscalización</div>
+    <div class="seccion-titulo">Puntos de Atención Preventiva ante Fiscalización</div>
     ${data.alertas_criticas.map((a) => `<div class="alerta"><strong>[${a.pilar}]</strong> ${a.detalle}</div>`).join('')}
   </div>`
       : ''
@@ -182,7 +182,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
 
   if (loading) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-16 text-center">
+      <div className="w-full max-w-[98%] mx-auto px-4 py-16 text-center">
         <div className="inline-block animate-spin rounded-full h-10 w-10 border-4 border-indigo-600 border-t-transparent mb-3" />
         <p className="text-sm font-semibold text-slate-600">
           Auditando cumplimiento normativo con Decretos MINEDUC, Ley 20.903 y Decreto 170...
@@ -193,7 +193,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
 
   if (!data) {
     return (
-      <div className="max-w-7xl mx-auto px-4 py-12 text-center text-slate-500">
+      <div className="w-full max-w-[98%] mx-auto px-4 py-12 text-center text-slate-500">
         <p>No se pudo obtener la auditoría normativa. Verifica que el backend esté en ejecución.</p>
       </div>
     );
@@ -204,12 +204,12 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+    <div className="w-full max-w-[98%] mx-auto px-4 sm:px-6 py-6 space-y-6">
       {/* Encabezado Principal */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="p-2 bg-indigo-100 text-indigo-800 rounded-xl text-lg font-bold">🏛️</span>
+            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm">MIN</div>
             <div>
               <h2 className="text-lg font-black text-slate-900 tracking-tight">
                 Auditoría de Cumplimiento Normativo MINEDUC & SuperEduc
@@ -224,40 +224,33 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={cargarAuditoria}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer"
+            className="flex items-center justify-center px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-semibold transition-all cursor-pointer border border-slate-200"
           >
-            <span>🔄</span>
             <span>Re-auditar</span>
           </button>
           <button
             onClick={handleDescargarExcel}
             disabled={descargandoExcel}
-            className="flex items-center gap-2 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
+            className="flex items-center justify-center px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-sm font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-50"
             title="Descargar respaldo oficial en Excel con todas las pestañas de auditoría"
           >
-            <span>📗</span>
             <span>{descargandoExcel ? 'Descargando...' : 'Descargar Excel (.xlsx)'}</span>
           </button>
           <button
             onClick={handleImprimirCertificado}
-            className="flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer"
+            className="flex items-center justify-center px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm font-semibold shadow-sm transition-all cursor-pointer"
           >
-            <span>🖨️</span>
             <span>Imprimir Certificado Oficial UTP</span>
           </button>
         </div>
       </div>
 
       {/* Banner de Certificación y Score Global */}
-      <div className="bg-linear-to-br from-indigo-900 via-slate-900 to-slate-950 rounded-2xl p-6 text-white shadow-md relative overflow-hidden">
-        <div className="absolute right-0 top-0 bottom-0 w-1/3 opacity-10 flex items-center justify-center text-9xl pointer-events-none">
-          🛡️
-        </div>
-
+      <div className="bg-slate-900 rounded-2xl p-6 text-white border border-slate-700 shadow-sm relative overflow-hidden">
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 bg-emerald-500/20 border border-emerald-400/30 rounded-full text-emerald-300 text-xs font-black">
-              <span>🛡️ ESTADO DE CERTIFICACIÓN:</span>
+            <div className="inline-flex items-center gap-2 px-3 py-1 bg-emerald-900/60 border border-emerald-500/40 rounded-full text-emerald-300 text-xs font-bold">
+              <span>ESTADO DE CERTIFICACIÓN:</span>
               <span>{data.estado_certificacion}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
@@ -271,10 +264,10 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
             </div>
           </div>
 
-          <div className="bg-white/10 backdrop-blur-md rounded-2xl p-4 border border-white/20 text-center shrink-0 min-w-[180px]">
+          <div className="bg-slate-800 rounded-xl p-4 border border-slate-700 text-center shrink-0 min-w-[180px]">
             <span className="text-[10px] uppercase tracking-wider font-extrabold text-slate-300 block">Índice MINEDUC</span>
             <span className="text-4xl font-black text-white">{data.score_global}%</span>
-            <span className="text-[11px] text-emerald-400 font-bold block mt-1">✓ Listo para Fiscalización</span>
+            <span className="text-[11px] text-emerald-400 font-bold block mt-1">Listo para Fiscalización</span>
           </div>
         </div>
       </div>
@@ -410,7 +403,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
             tabActivo === 'resumen' ? 'bg-slate-900 text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
           }`}
         >
-          📋 Dictamen & Recomendaciones UTP
+          Dictamen & Recomendaciones UTP
         </button>
         <button
           onClick={() => setTabActivo('docentes')}
@@ -418,7 +411,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
             tabActivo === 'docentes' ? 'bg-indigo-600 text-white shadow-xs' : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
           }`}
         >
-          👨‍🏫 Ley 20.903 (Proporción 65/35 Docentes)
+          Ley 20.903 (Proporción 65/35 Docentes)
         </button>
         <button
           onClick={() => setTabActivo('cursos')}
@@ -426,7 +419,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
             tabActivo === 'cursos' ? 'bg-emerald-600 text-white shadow-xs' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
           }`}
         >
-          🎒 Cursos & Planes MINEDUC ({data.detalle_cursos.length})
+          Cursos & Planes MINEDUC ({data.detalle_cursos.length})
         </button>
         <button
           onClick={() => setTabActivo('pie')}
@@ -434,7 +427,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
             tabActivo === 'pie' ? 'bg-purple-600 text-white shadow-xs' : 'bg-purple-50 text-purple-700 hover:bg-purple-100'
           }`}
         >
-          🤝 Decreto 170 (Equipos PIE & Colaborativo)
+          Decreto 170 (Equipos PIE & Colaborativo)
         </button>
       </div>
 
@@ -446,13 +439,13 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
           {/* Dictamen UTP */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3 shadow-2xs">
             <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
-              <span>📋</span>
+              
               <span>Dictamen Técnico de la Unidad Técnico Pedagógica (UTP):</span>
             </h3>
             <div className="space-y-2">
               {data.recomendaciones_utp.map((rec, rIdx) => (
                 <div key={rIdx} className="flex items-start gap-2.5 text-xs text-slate-700">
-                  <span className="text-emerald-600 font-bold">✓</span>
+                  
                   <span>{rec}</span>
                 </div>
               ))}
@@ -464,7 +457,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
             <div className="bg-rose-50/70 rounded-2xl border border-rose-200 p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-black text-rose-900 uppercase tracking-wider flex items-center gap-2">
-                  <span>⚠️</span>
+                  
                   <span>Puntos de Atención Preventiva ({data.alertas_criticas.length}):</span>
                 </h3>
                 <span className="text-[10px] font-bold text-rose-700">Para revisar antes de fiscalización</span>
@@ -503,7 +496,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
               type="text"
               value={filtroDocente}
               onChange={(e) => setFiltroDocente(e.target.value)}
-              placeholder="🔍 Buscar docente..."
+              placeholder="Buscar docente..."
               className="text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 w-60 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -543,11 +536,11 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
                     <td className="py-2.5 px-3 text-right">
                       {d.cumple_ley_20903 ? (
                         <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
-                          ✓ Cumple 65/35
+                          Cumple 65/35
                         </span>
                       ) : (
                         <span className="text-[10px] font-bold bg-rose-100 text-rose-800 px-2 py-0.5 rounded-full">
-                          ⚠️ Excede Aula (+{d.bloques_aula - d.max_aula_legal_bloques})
+                          Excede Aula (+{d.bloques_aula - d.max_aula_legal_bloques})
                         </span>
                       )}
                     </td>
@@ -577,7 +570,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="font-extrabold text-sm text-slate-900">{c.nombre}</span>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${c.cumple_plan ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                    {c.cumple_plan ? '✓ Plan Completo' : '⚠️ Observado'}
+                    {c.cumple_plan ? 'Plan Completo' : 'Observado'}
                   </span>
                 </div>
                 <div className="space-y-1 text-xs text-slate-600">
@@ -592,7 +585,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
                   <div className="flex justify-between">
                     <span>Huecos de Alumnos:</span>
                     <strong className={c.huecos_estudiantes === 0 ? 'text-emerald-700' : 'text-rose-600'}>
-                      {c.huecos_estudiantes === 0 ? '0 (Jornada Continua ✓)' : `${c.huecos_estudiantes} hueco(s)`}
+                      {c.huecos_estudiantes === 0 ? '0 (Jornada Continua)' : `${c.huecos_estudiantes} hueco(s)`}
                     </strong>
                   </div>
                 </div>
@@ -626,7 +619,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="font-extrabold text-xs text-purple-950">{g.nombre}</span>
                   <span className="text-[10px] font-bold bg-purple-100 text-purple-800 px-2 py-0.5 rounded-full">
-                    ✓ Decreto 170 Cumplido
+                    Decreto 170 Cumplido
                   </span>
                 </div>
                 <div className="space-y-1 text-xs text-slate-700">

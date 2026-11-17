@@ -34,13 +34,14 @@ const BLOQUES_DIURNOS = [
 ];
 
 export const BLOQUE_CONSEJO_PROFESORES = 'Consejo de Profesores (16:30 - 18:30)';
+export const BLOQUE_CONSEJO_PARVULARIA = 'Consejo Técnico Parvularia (15:55 - 17:00)';
 
 const BLOQUES_EPJA = [
   'Bloque 11 EPJA (18:00 - 19:00)',
   'Bloque 12 EPJA (19:15 - 20:15)',
 ];
 
-const BLOQUES_ORDENADOS = [...BLOQUES_DIURNOS, BLOQUE_CONSEJO_PROFESORES, ...BLOQUES_EPJA];
+const BLOQUES_ORDENADOS = [...BLOQUES_DIURNOS, BLOQUE_CONSEJO_PARVULARIA, BLOQUE_CONSEJO_PROFESORES, ...BLOQUES_EPJA];
 
 export interface DetalleDiaVentana {
   dia: string;
@@ -109,7 +110,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
         toast.success(json.message || `¡Ventanas cerradas exitosamente!`, { id: toastId, duration: 4500 });
         if (onRecargar) await onRecargar();
       } else {
-        toast(json.message || `No se detectaron ventanas modificables.`, { id: toastId, icon: 'ℹ️' });
+        toast(json.message || `No se detectaron ventanas modificables.`, { id: toastId });
       }
     } catch (err: any) {
       toast.error(err.message || 'Error al conectar con el servidor', { id: toastId });
@@ -119,6 +120,10 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
   };
 
   const handleCompactarTodos = async () => {
+    if (resumenGlobal.totalVentanas === 0) {
+      toast.success('¡Excelente! La planta docente ya se encuentra en su distribución más óptima con 0 ventanas.');
+      return;
+    }
     const toastId = toast.loading('Compactando ventanas de todos los docentes...');
     try {
       setCompactandoTodos(true);
@@ -133,7 +138,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
         toast.success(json.message, { id: toastId, duration: 5000 });
         if (onRecargar) await onRecargar();
       } else {
-        toast(json.message || 'La planta docente ya se encuentra en su distribución más compacta.', { id: toastId, icon: '✨' });
+        toast(json.message || 'La planta docente ya se encuentra en su distribución más compacta.', { id: toastId });
       }
     } catch (err: any) {
       toast.error(err.message || 'Error al conectar con el servidor', { id: toastId });
@@ -204,36 +209,64 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
           return;
         }
 
-        // Obtener índices de los bloques ordenados
-        const indicesOcupados = actsDia
-          .map((a) => BLOQUES_ORDENADOS.findIndex((b) => b === a.bloque || b.startsWith(a.bloque.split('(')[0].trim())))
+        // 1. Actividades diurnas en BLOQUES_DIURNOS (índices 0 a 9)
+        const diurnosOcupados = actsDia
+          .map((a) => BLOQUES_DIURNOS.findIndex((b) => b === a.bloque || b.startsWith(a.bloque.split('(')[0].trim())))
           .filter((idx) => idx >= 0);
 
-        if (indicesOcupados.length === 0) return;
+        const tieneConsejoGeneral = actsDia.some((a) => a.bloque === BLOQUE_CONSEJO_PROFESORES);
+        const tieneConsejoParvularia = actsDia.some((a) => a.bloque === BLOQUE_CONSEJO_PARVULARIA);
+        const tieneEpjaHoy = actsDia.some((a) => a.bloque.includes('EPJA'));
 
-        const minIdx = Math.min(...indicesOcupados);
-        const maxIdx = Math.max(...indicesOcupados);
-        if (minIdx < minIdxGlobal) minIdxGlobal = minIdx;
+        if (diurnosOcupados.length === 0 && !tieneConsejoGeneral && !tieneConsejoParvularia && !tieneEpjaHoy) {
+          return;
+        }
+
+        const minIdx = diurnosOcupados.length > 0 ? Math.min(...diurnosOcupados) : 0;
+        const maxIdx = diurnosOcupados.length > 0 ? Math.max(...diurnosOcupados) : 0;
+        if (diurnosOcupados.length > 0 && minIdx < minIdxGlobal) {
+          minIdxGlobal = minIdx;
+        }
 
         const ventanasDia: { idx: number; bloque: string; esEsperaEpja: boolean }[] = [];
 
-        for (let i = minIdx; i <= maxIdx; i++) {
-          if (!indicesOcupados.includes(i)) {
-            // Si es Martes y el bloque es Bloque 10 (idx 9) y el profesor tiene Consejo (idx 10),
-            // no es una ventana vacía sino el receso institucional de 20 min antes del Consejo de Profesores (16:30)
-            if (dia === 'Martes' && i === 9 && indicesOcupados.includes(10)) {
-              continue;
+        // A. Huecos internos entre bloques diurnos de clases
+        if (diurnosOcupados.length > 0) {
+          for (let i = minIdx; i < maxIdx; i++) {
+            if (!diurnosOcupados.includes(i)) {
+              ventanasDia.push({
+                idx: i,
+                bloque: BLOQUES_DIURNOS[i] || `Bloque ${i + 1}`,
+                esEsperaEpja: false,
+              });
             }
+          }
 
-            const tieneEpjaTarde = maxIdx >= 11 || actsDia.some((a) => a.bloque.includes('EPJA'));
-            const esEpjaEspera = i >= 9 && tieneEpjaTarde;
-            if (esEpjaEspera) {
-              tieneEpja = true;
+          // B. Martes: Espera antes del Consejo de Profesores (16:30 hrs)
+          // El Bloque 9 termina a las 16:10. Los 20 minutos (16:10 a 16:30) son el receso previo al Consejo.
+          // Si el docente termina en Bloque 7 o antes, tiene ventanas de espera antes del Consejo.
+          if (dia === 'Martes' && tieneConsejoGeneral) {
+            if (maxIdx < 8) {
+              for (let i = maxIdx + 1; i <= 8; i++) {
+                ventanasDia.push({
+                  idx: i,
+                  bloque: BLOQUES_DIURNOS[i] || `Bloque ${i + 1}`,
+                  esEsperaEpja: false,
+                });
+              }
             }
+          }
+        }
+
+        // C. EPJA: Solo si el docente efectivamente tiene clases EPJA en su horario hoy
+        if (tieneEpjaHoy && diurnosOcupados.length > 0) {
+          tieneEpja = true;
+          const ultDiurno = Math.max(...diurnosOcupados);
+          for (let i = ultDiurno + 1; i < 10; i++) {
             ventanasDia.push({
               idx: i,
-              bloque: BLOQUES_ORDENADOS[i] || `Bloque ${i + 1}`,
-              esEsperaEpja: esEpjaEspera,
+              bloque: BLOQUES_DIURNOS[i],
+              esEsperaEpja: true,
             });
           }
         }
@@ -250,8 +283,8 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
           totalBloquesClase: actsDia.length,
           primerBloqueIdx: minIdx,
           ultimoBloqueIdx: maxIdx,
-          primerBloqueNombre: BLOQUES_ORDENADOS[minIdx]?.split('(')[0].trim() || '',
-          ultimoBloqueNombre: BLOQUES_ORDENADOS[maxIdx]?.split('(')[0].trim() || '',
+          primerBloqueNombre: diurnosOcupados.length > 0 ? (BLOQUES_DIURNOS[minIdx]?.split('(')[0].trim() || '') : (tieneConsejoGeneral ? 'Consejo' : ''),
+          ultimoBloqueNombre: diurnosOcupados.length > 0 ? (BLOQUES_DIURNOS[maxIdx]?.split('(')[0].trim() || '') : (tieneConsejoGeneral ? 'Consejo' : ''),
           ventanas: ventanasDia,
           actividades: actsDia,
         });
@@ -260,12 +293,12 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
       const diasTrabajados = detallesDias.filter((d) => d.totalBloquesClase > 0).length;
       const diasLibres = 5 - diasTrabajados;
 
-      const beneficioActivo = prof.beneficio_epja_ingreso_tardio === true;
-      const tieneClasesEpjaReal = prof.jornada_laboral === 'VESPERTINA' || itemsDocente.some((h) => h.bloque.includes('EPJA'));
-      const esDocenteEpja = beneficioActivo || tieneClasesEpjaReal;
-      // Ingreso tardío respetado: en ningún día inicia a primera hora (Bloque 1 o 2: 08:00 a 09:30)
+      // EPJA solo aplica si el docente efectivamente tiene clases EPJA asignadas en su horario
+      const tieneClasesEpjaReal = itemsDocente.some((h) => h.bloque.includes('EPJA'));
+      const esDocenteEpja = tieneClasesEpjaReal;
+      const beneficioActivo = esDocenteEpja && prof.beneficio_epja_ingreso_tardio === true;
       const ingresoTardioRespetado = esDocenteEpja && minIdxGlobal >= 2;
-      const primerIngresoStr = minIdxGlobal < 999 ? BLOQUES_ORDENADOS[minIdxGlobal]?.split('(')[0].trim() : '—';
+      const primerIngresoStr = minIdxGlobal < 999 ? (BLOQUES_DIURNOS[minIdxGlobal]?.split('(')[0].trim() || '—') : '—';
 
       // Cálculo de Puntuación de Confort Docente (100 puntos base)
       let score = 100;
@@ -287,32 +320,32 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
       if (esDocenteEpja) {
         if (ingresoTardioRespetado) {
           sugerencias.push(
-            `✨ Entrada tardía aplicada: Inicia en ${primerIngresoStr}. No tiene clases a primera hora (08:00 AM).`
+            `Entrada tardía aplicada: Inicia en ${primerIngresoStr}. No tiene clases a primera hora (08:00 AM).`
           );
         } else if (tieneClasesEpjaReal && minIdxGlobal < 2) {
           sugerencias.push(
-            '⚠️ Alerta EPJA: El docente tiene clases a primera hora (08:00 AM) y también turno vespertino/EPJA. Se recomienda activar el Beneficio de Entrada Tardía para empalmar sus electivos en la tarde.'
+            'Alerta EPJA: El docente tiene clases a primera hora (08:00 AM) y también turno vespertino/EPJA. Se recomienda activar el Beneficio de Entrada Tardía para empalmar sus electivos en la tarde.'
           );
         }
       }
 
       if (totalVentanas === 0) {
-        sugerencias.push('⭐ Horario perfectamente compacto sin horas muertas.');
+        sugerencias.push('Horario perfectamente compacto sin horas muertas.');
       } else {
         if (maxVentanasDia >= 2) {
           sugerencias.push(
-            `⚠️ El día ${peorDia} tiene ${maxVentanasDia} ventanas libres. Es recomendable compactar esas clases o mover horas no lectivas (Ley 20.903) a esos bloques.`
+            `El día ${peorDia} tiene ${maxVentanasDia} ventanas libres. Es recomendable compactar esas clases o mover horas no lectivas (Ley 20.903) a esos bloques.`
           );
         }
         if (diasLibres >= 1) {
-          sugerencias.push(`🎉 Jornada concentrada: Asiste solo en ${diasTrabajados} días y disfruta de ${diasLibres} día(s) libre(s) completo(s) en la semana sin tener que desplazarse.`);
+          sugerencias.push(`Jornada concentrada: Asiste solo en ${diasTrabajados} días y disfruta de ${diasLibres} día(s) libre(s) completo(s) en la semana sin tener que desplazarse.`);
         }
       }
 
       const diasResiduales = detallesDias.filter((d) => d.totalBloquesClase > 0 && d.totalBloquesClase <= 2);
       if (diasResiduales.length > 0) {
         const nombresDias = diasResiduales.map((d) => `${d.dia} (${d.totalBloquesClase} blq)`).join(', ');
-        sugerencias.push(`ℹ️ Días con carga reducida: ${nombresDias}.`);
+        sugerencias.push(`Días con carga reducida: ${nombresDias}.`);
       }
 
       resultados.push({
@@ -432,7 +465,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
           ${a.maxVentanasUnSoloDia > 0 ? `${a.maxVentanasUnSoloDia} blq (${a.diaConPeorVentana})` : '—'}
         </td>
         <td style="padding: 6px 8px; text-align: center;">
-          ${a.tieneEsperaEpja ? '<span style="color:#b91c1c; font-weight:bold;">⚠️ Sí (Tarde a Noche)</span>' : 'No'}
+          ${a.tieneEsperaEpja ? '<span style="color:#b91c1c; font-weight:bold;">Sí (Tarde a Noche)</span>' : 'No'}
         </td>
         <td style="padding: 6px 8px; text-align: center; font-weight: 800; color: ${
           a.scoreConfort >= 85 ? '#15803d' : a.scoreConfort >= 65 ? '#d97706' : '#b91c1c'
@@ -536,12 +569,12 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+    <div className="w-full max-w-[98%] mx-auto px-4 sm:px-6 py-6 space-y-6">
       {/* Encabezado Principal */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="p-2 bg-amber-100 text-amber-800 rounded-xl text-lg font-bold">🧘</span>
+            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm">AUD</div>
             <div>
               <h2 className="text-lg font-black text-slate-900 tracking-tight">
                 Auditoría de Confort Docente & Análisis de Ventanas
@@ -556,19 +589,25 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleCompactarTodos}
-            disabled={compactandoTodos || resumenGlobal.totalVentanas === 0}
-            className="flex items-center gap-2 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-40"
+            disabled={compactandoTodos}
+            className={`flex items-center justify-center px-4 py-2.5 rounded-lg text-sm font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-40 text-white ${
+              resumenGlobal.totalVentanas === 0 ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-indigo-600 hover:bg-indigo-700'
+            }`}
             title="Reubica automáticamente horas no lectivas hacia las ventanas de todos los docentes"
           >
-            <span>⚡</span>
-            <span>{compactandoTodos ? 'Ajustando...' : 'Auto-Ajustar Ventanas de Todos'}</span>
+            <span>
+              {compactandoTodos
+                ? 'Ajustando...'
+                : resumenGlobal.totalVentanas === 0
+                ? 'Planta 100% Compacta (0 Ventanas)'
+                : 'Auto-Ajustar Ventanas de Todos'}
+            </span>
           </button>
           <button
             onClick={handleImprimirReporteConfort}
             disabled={analisis.length === 0}
-            className="flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-40"
+            className="flex items-center justify-center px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-sm font-semibold shadow-sm transition-all cursor-pointer disabled:opacity-40"
           >
-            <span>🖨️</span>
             <span>Imprimir Informe Oficial UTP</span>
           </button>
         </div>
@@ -577,39 +616,39 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
       {/* Tarjetas de Resumen Global */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Total Docentes</span>
-          <span className="text-xl font-black text-slate-900">{resumenGlobal.totalProfesores}</span>
-          <span className="text-[10px] text-slate-500 block mt-0.5">Analizados</span>
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 block">Total Docentes</span>
+          <span className="text-xl font-bold text-slate-900">{resumenGlobal.totalProfesores}</span>
+          <span className="text-[11px] text-slate-500 block mt-0.5">Analizados</span>
         </div>
 
-        <div className="bg-emerald-50/80 p-3.5 rounded-xl border border-emerald-200 shadow-2xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">🟢 Óptimos</span>
-          <span className="text-xl font-black text-emerald-900">{resumenGlobal.optimos}</span>
-          <span className="text-[10px] text-emerald-600 block mt-0.5">0 a 1 ventana semanal</span>
+        <div className="bg-emerald-50 p-3.5 rounded-xl border border-emerald-200 shadow-2xs">
+          <span className="text-xs font-semibold uppercase tracking-wider text-emerald-800 block">Óptimos</span>
+          <span className="text-xl font-bold text-emerald-950">{resumenGlobal.optimos}</span>
+          <span className="text-[11px] text-emerald-700 block mt-0.5">0 a 1 ventana semanal</span>
         </div>
 
-        <div className="bg-amber-50/80 p-3.5 rounded-xl border border-amber-200 shadow-2xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 block">🟡 Moderados</span>
-          <span className="text-xl font-black text-amber-900">{resumenGlobal.moderados}</span>
-          <span className="text-[10px] text-amber-600 block mt-0.5">2 a 3 ventanas</span>
+        <div className="bg-amber-50 p-3.5 rounded-xl border border-amber-200 shadow-2xs">
+          <span className="text-xs font-semibold uppercase tracking-wider text-amber-800 block">Moderados</span>
+          <span className="text-xl font-bold text-amber-950">{resumenGlobal.moderados}</span>
+          <span className="text-[11px] text-amber-700 block mt-0.5">2 a 3 ventanas</span>
         </div>
 
-        <div className="bg-rose-50/80 p-3.5 rounded-xl border border-rose-200 shadow-2xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 block">🔴 Alerta Crítica</span>
-          <span className="text-xl font-black text-rose-900">{resumenGlobal.criticos}</span>
-          <span className="text-[10px] text-rose-600 block mt-0.5">4+ ventanas o EPJA</span>
+        <div className="bg-rose-50 p-3.5 rounded-xl border border-rose-200 shadow-2xs">
+          <span className="text-xs font-semibold uppercase tracking-wider text-rose-800 block">Alerta Crítica</span>
+          <span className="text-xl font-bold text-rose-950">{resumenGlobal.criticos}</span>
+          <span className="text-[11px] text-rose-700 block mt-0.5">4+ ventanas o EPJA</span>
         </div>
 
-        <div className="bg-purple-50/80 p-3.5 rounded-xl border border-purple-200 shadow-2xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 block">🌙 Espera EPJA</span>
-          <span className="text-xl font-black text-purple-900">{resumenGlobal.conEpja}</span>
-          <span className="text-[10px] text-purple-600 block mt-0.5">Esperan hasta la noche</span>
+        <div className="bg-purple-50 p-3.5 rounded-xl border border-purple-200 shadow-2xs">
+          <span className="text-xs font-semibold uppercase tracking-wider text-purple-800 block">Espera EPJA</span>
+          <span className="text-xl font-bold text-purple-950">{resumenGlobal.conEpja}</span>
+          <span className="text-[11px] text-purple-700 block mt-0.5">Esperan hasta la noche</span>
         </div>
 
-        <div className="bg-indigo-50/80 p-3.5 rounded-xl border border-indigo-200 shadow-2xs">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 block">⭐ Salud General</span>
-          <span className="text-xl font-black text-indigo-900">{resumenGlobal.scorePromedio}%</span>
-          <span className="text-[10px] text-indigo-600 block mt-0.5">Índice del Colegio</span>
+        <div className="bg-indigo-50 p-3.5 rounded-xl border border-indigo-200 shadow-2xs">
+          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-800 block">Salud General</span>
+          <span className="text-xl font-bold text-indigo-950">{resumenGlobal.scorePromedio}%</span>
+          <span className="text-[11px] text-indigo-700 block mt-0.5">Índice del Colegio</span>
         </div>
       </div>
 
@@ -620,7 +659,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
             type="text"
             value={filtroTexto}
             onChange={(e) => setFiltroTexto(e.target.value)}
-            placeholder="🔍 Buscar profesor por nombre..."
+            placeholder="Buscar profesor por nombre..."
             className="w-full sm:w-80 text-xs bg-slate-50 border border-slate-300 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
@@ -640,7 +679,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
               filtroNivel === 'critico' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-700 border border-rose-200'
             }`}
           >
-            🔴 Críticos ({resumenGlobal.criticos})
+            Críticos ({resumenGlobal.criticos})
           </button>
           <button
             onClick={() => setFiltroNivel('epja')}
@@ -648,7 +687,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
               filtroNivel === 'epja' ? 'bg-purple-600 text-white' : 'bg-purple-50 text-purple-700 border border-purple-200'
             }`}
           >
-            🌙 Brecha EPJA ({resumenGlobal.conEpja})
+            Brecha EPJA ({resumenGlobal.conEpja})
           </button>
           <button
             onClick={() => setFiltroNivel('moderado')}
@@ -656,7 +695,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
               filtroNivel === 'moderado' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 border border-amber-200'
             }`}
           >
-            🟡 Moderados ({resumenGlobal.moderados})
+            Moderados ({resumenGlobal.moderados})
           </button>
           <button
             onClick={() => setFiltroNivel('optimo')}
@@ -664,7 +703,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
               filtroNivel === 'optimo' ? 'bg-emerald-600 text-white' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
             }`}
           >
-            🟢 Óptimos ({resumenGlobal.optimos})
+            Óptimos ({resumenGlobal.optimos})
           </button>
         </div>
       </div>
@@ -726,12 +765,12 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                                 : 'bg-rose-600 text-white animate-pulse'
                             }`}
                           >
-                            {item.ingresoTardioRespetado ? '🌙 Turno EPJA (Entrada Tardía ✓)' : '🌙 Alerta: Madruga y Espera EPJA'}
+                            {item.ingresoTardioRespetado ? 'Turno EPJA (Entrada Tardía Respetada)' : 'Alerta: Madruga y Espera EPJA'}
                           </span>
                         )}
                         {item.beneficioEpjaActivo && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            ✨ Beneficio Entrada Tardía
+                            Beneficio Entrada Tardía
                           </span>
                         )}
                       </div>
@@ -741,7 +780,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                         <span>Asiste: <strong>{item.diasTrabajados} días/sem</strong></span>
                         {item.diasLibresCompletos > 0 && (
                           <span className="text-emerald-700 font-medium">
-                            🌿 {item.diasLibresCompletos} día(s) libre(s)
+                            {item.diasLibresCompletos} día(s) libre(s)
                           </span>
                         )}
                         <span>Jornada: <strong>{item.jornadaLaboral}</strong></span>
@@ -755,7 +794,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                       <div className="text-xs font-black">
                         {item.totalVentanasBloques === 0 ? (
                           <span className="text-emerald-700 bg-emerald-100 px-2 py-0.8 rounded-lg">
-                            ✓ 0 Ventanas (Continuo)
+                            0 Ventanas (Continuo)
                           </span>
                         ) : (
                           <span
@@ -765,7 +804,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                                 : 'bg-amber-100 text-amber-800 font-bold'
                             }`}
                           >
-                            ⚠️ {item.totalVentanasBloques} bloques de ventana ({formatearMinutos(item.totalMinutosVentanas)})
+                            {item.totalVentanasBloques} bloques de ventana ({formatearMinutos(item.totalMinutosVentanas)})
                           </span>
                         )}
                       </div>
@@ -788,7 +827,6 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                           title="Cerrar ventanas de este docente reubicando horas no lectivas"
                           className="px-2.5 py-1 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg border border-indigo-200 font-bold cursor-pointer transition-all flex items-center gap-1 disabled:opacity-50"
                         >
-                          <span>⚡</span>
                           <span>{compactandoId === item.profesorId ? '...' : 'Cerrar Ventanas'}</span>
                         </button>
                       )}
@@ -800,9 +838,9 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                             onImprimirDocente(item.profesorId);
                           }}
                           title="Imprimir Ficha Oficial de este Profesor"
-                          className="p-1.5 text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg border border-slate-300 font-semibold cursor-pointer"
+                          className="px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg border border-slate-300 font-semibold cursor-pointer"
                         >
-                          🖨️
+                          Imprimir
                         </button>
                       )}
                       {onIrAGrilla && (
@@ -813,9 +851,9 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                             onIrAGrilla(item.profesorId);
                           }}
                           title="Ver en Grilla de Horarios"
-                          className="p-1.5 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg border border-indigo-200 font-semibold cursor-pointer"
+                          className="px-2.5 py-1 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg border border-indigo-200 font-semibold cursor-pointer"
                         >
-                          📅
+                          Ver Grilla
                         </button>
                       )}
                       <span className="text-slate-400 text-xs font-bold pl-1">
@@ -831,7 +869,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                     {/* Sugerencias de Confort */}
                     <div className="bg-white p-3 rounded-xl border border-slate-200 space-y-1">
                       <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
-                        💡 Diagnóstico & Recomendaciones UTP:
+                        Diagnóstico & Recomendaciones UTP:
                       </span>
                       {item.sugerencias.map((sug, sIdx) => (
                         <p key={sIdx} className="text-xs text-slate-700 leading-relaxed">
@@ -844,7 +882,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                     {item.totalVentanasBloques > 0 && (
                       <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="text-xs text-indigo-950">
-                          <span className="font-extrabold block">⚡ Reorganizar Horas para Eliminar Huecos:</span>
+                          <span className="font-extrabold block">Reorganizar Horas para Eliminar Huecos:</span>
                           <span>Reubica horas no lectivas (Ley 20.903 o Trabajo Pedagógico) para cerrar los {item.totalVentanasBloques} bloques de ventana sin alterar las clases de los cursos.</span>
                         </div>
                         <button
@@ -853,7 +891,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                           disabled={compactandoId === item.profesorId}
                           className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-xs transition-all cursor-pointer shrink-0 disabled:opacity-50"
                         >
-                          {compactandoId === item.profesorId ? 'Ajustando...' : '⚡ Compactar Horario Docente'}
+                          {compactandoId === item.profesorId ? 'Ajustando...' : 'Compactar Horario Docente'}
                         </button>
                       </div>
                     )}
@@ -895,7 +933,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                                 {tieneVentana ? (
                                   <div className="mt-1.5 space-y-1">
                                     <span className="text-[10px] font-extrabold text-amber-800 block">
-                                      ⚠️ {diaInfo.ventanas.length} Ventana(s):
+                                      {diaInfo.ventanas.length} Ventana(s):
                                     </span>
                                     {diaInfo.ventanas.map((v, vIdx) => (
                                       <div
@@ -915,7 +953,7 @@ export const AuditoriaVentanas: React.FC<AuditoriaVentanasProps> = ({
                                   </div>
                                 ) : (
                                   <div className="text-[10px] text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.5 rounded mt-1 text-center">
-                                    ✓ Bloques continuos
+                                    Bloques continuos
                                   </div>
                                 )}
                               </div>

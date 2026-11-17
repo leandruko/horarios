@@ -80,6 +80,7 @@ class CursoBase(BaseModel):
     nombre: str = Field(..., min_length=2, max_length=80, example="3° Medio A")
     nivel: Literal["Parvularia", "Basica", "Media", "EPJA"] = Field(..., example="Media")
     jornada: Optional[Literal["MAÑANA", "TARDE", "COMPLETA", "VESPERTINA"]] = Field(default="COMPLETA", example="COMPLETA")
+    sala: Optional[str] = Field(default=None, max_length=100, example="Sala 3° Medio")
 
 
 class CursoCreate(CursoBase):
@@ -121,6 +122,7 @@ class CargaAcademicaBase(BaseModel):
     profesor_pie_id: Optional[int] = None
     asignatura: Optional[str] = Field(default=None, max_length=100)
     materia_id: Optional[int] = None
+    sala: Optional[str] = Field(default=None, max_length=100, example="Gimnasio Techado")
 
     bloques_totales: int = Field(default=4, ge=1, le=20, example=6)
     bloques_co_docencia: int = Field(default=0, ge=0, le=20, example=2)
@@ -150,6 +152,7 @@ class CargaAcademicaResponse(CargaAcademicaBase):
 class GrupoColaborativoBase(BaseModel):
     nombre: str = Field(..., min_length=2, max_length=100, example="Colaborativo 3° y 4° Medio")
     bloques_semanales: int = Field(default=2, ge=1, le=6, example=2)
+    sala: Optional[str] = Field(default="Sala de Profesores", max_length=100, example="Sala de Profesores")
     profesores_ids: List[int] = Field(..., min_length=2, example=[1, 2, 3])
 
 
@@ -161,6 +164,7 @@ class GrupoColaborativoResponse(BaseModel):
     id: int
     nombre: str
     bloques_semanales: int
+    sala: Optional[str] = "Sala de Profesores"
     profesores: List[ProfesorResponse] = []
 
     class Config:
@@ -173,6 +177,7 @@ class GrupoColaborativoResponse(BaseModel):
 class BandaElectivaItemBase(BaseModel):
     profesor_id: int
     asignatura: str = Field(..., min_length=2, max_length=100, example="Biología Celular")
+    sala: Optional[str] = Field(default=None, max_length=100, example="Laboratorio de Ciencias")
 
 
 class BandaElectivaItemCreate(BandaElectivaItemBase):
@@ -220,11 +225,45 @@ TipoActividadHorario = Literal[
     "ELECTIVO",
     "TRABAJO_COLABORATIVO",
     "CONSEJO_PROFESORES",
+    "CONSEJO_PARVULARIA",
     "LEY_20903",
     "REUNION_COORDINACION",
     "ATENCION_APODERADOS",
     "TRABAJO_PEDAGOGICO",
+    "TURNO_PATIO",
+    "REFUERZO_PEDAGOGICO",
+    "DISPONIBILIDAD_REEMPLAZO",
 ]
+
+
+class ClonarReemplazoRequest(BaseModel):
+    nombre_reemplazante: str = Field(..., min_length=2, max_length=120, example="Rodrigo Morales (Reemplazo Andrea C.)")
+    horas_contrato: int = Field(default=30, ge=1, le=44, example=30)
+    transferir_en_horario: bool = Field(default=False, description="Si es True, reasigna los bloques del titular al reemplazante en el horario")
+    copiar_no_lectivos: bool = Field(default=True, description="Copiar horas no lectivas o solo clases presenciales")
+    bloques_ids: Optional[List[int]] = Field(default=None, description="Lista opcional de IDs de bloques a transferir/copiar")
+
+
+class AsignarBloqueManualRequest(BaseModel):
+    profesor_id: int
+    curso_id: Optional[int] = None
+    dia: str
+    bloque: str
+    tipo_actividad: TipoActividadHorario
+    titulo: str
+    sala: Optional[str] = "Sala de Profesores"
+
+
+class MoverBloqueRequest(BaseModel):
+    horario_id: int
+    nuevo_dia: str
+    nuevo_bloque: str
+    nueva_sala: Optional[str] = None
+
+
+class IntercambiarBloquesRequest(BaseModel):
+    horario_id_1: int
+    horario_id_2: int
 
 
 class HorarioDetalladoItem(BaseModel):
@@ -233,6 +272,7 @@ class HorarioDetalladoItem(BaseModel):
     bloque: str
     tipo_actividad: TipoActividadHorario
     titulo: str
+    sala: Optional[str] = None
 
     carga_academica_id: Optional[int] = None
     banda_electiva_id: Optional[int] = None

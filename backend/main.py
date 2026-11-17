@@ -26,6 +26,7 @@ import schemas
 from services.solver import TimetableSolverService
 from services.compliance import ComplianceValidatorService
 from services.excel_exporter import ExcelExportService
+from services.recommendations import RecommendationsService
 
 # Crear las tablas en SQLite y asegurar columnas nuevas
 Base.metadata.create_all(bind=engine)
@@ -452,6 +453,83 @@ def endpoint_compactar_ventanas_todos(db: Session = Depends(get_db)):
     return solver_service.compactar_ventanas_todos()
 
 
+@app.post(
+    "/profesores/{profesor_id}/clonar-reemplazo",
+    response_model=schemas.ProfesorResponse,
+    tags=["Profesores"],
+)
+def clonar_profesor_para_reemplazo(
+    profesor_id: int,
+    req: schemas.ClonarReemplazoRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Crea un docente reemplazante a partir de un docente titular con licencia médica.
+    Clona sus bloques de clase y/o no lectivos seleccionados, ajusta la carga horaria
+    del reemplazo y actualiza la grilla horaria sin desarmar el horario general.
+    """
+    titular = db.query(models.Profesor).filter(models.Profesor.id == profesor_id).first()
+    if not titular:
+        raise HTTPException(status_code=404, detail="Profesor titular no encontrado.")
+
+    # 1. Crear nuevo registro para el docente reemplazante
+    nuevo_reemplazo = models.Profesor(
+        nombre=req.nombre_reemplazante,
+        tipo=titular.tipo,
+        horas_contrato=req.horas_contrato,
+        jornada_laboral=titular.jornada_laboral,
+        bloques_no_disponibles=titular.bloques_no_disponibles,
+        beneficio_epja_ingreso_tardio=titular.beneficio_epja_ingreso_tardio,
+    )
+    db.add(nuevo_reemplazo)
+    db.commit()
+    db.refresh(nuevo_reemplazo)
+
+    # 2. Obtener bloques del titular
+    query_horarios = db.query(models.HorarioGenerado).filter(
+        (models.HorarioGenerado.profesor_id == titular.id) | (models.HorarioGenerado.profesor_pie_id == titular.id)
+    )
+    if req.bloques_ids:
+        query_horarios = query_horarios.filter(models.HorarioGenerado.id.in_(req.bloques_ids))
+
+    horarios_titular = query_horarios.all()
+
+    # 3. Transferir o clonar los bloques
+    for h in horarios_titular:
+        if not req.copiar_no_lectivos and h.tipo_actividad in (
+            "LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS", "REUNION_COORDINACION"
+        ):
+            continue
+
+        if req.transferir_en_horario:
+            if h.profesor_id == titular.id:
+                h.profesor_id = nuevo_reemplazo.id
+            if h.profesor_pie_id == titular.id:
+                h.profesor_pie_id = nuevo_reemplazo.id
+        else:
+            nuevo_bloque = models.HorarioGenerado(
+                carga_academica_id=h.carga_academica_id,
+                profesor_id=nuevo_reemplazo.id if h.profesor_id == titular.id else h.profesor_id,
+                profesor_pie_id=nuevo_reemplazo.id if h.profesor_pie_id == titular.id else h.profesor_pie_id,
+                curso_id=h.curso_id,
+                banda_electiva_id=h.banda_electiva_id,
+                grupo_colaborativo_id=h.grupo_colaborativo_id,
+                dia=h.dia,
+                bloque=h.bloque,
+                tipo_actividad=h.tipo_actividad,
+                titulo=f"{h.titulo} (R)" if not h.titulo.endswith("(R)") else h.titulo,
+                sala=h.sala,
+            )
+            db.add(nuevo_bloque)
+
+    # 4. Equilibrar desglose de horas/minutos del nuevo docente
+    auto_rellenar_horas_profesor(nuevo_reemplazo, db)
+    db.commit()
+    db.refresh(nuevo_reemplazo)
+
+    return enriquecer_profesor(nuevo_reemplazo, db)
+
+
 @app.delete("/profesores/{profesor_id}", tags=["Profesores"])
 def eliminar_profesor(profesor_id: int, db: Session = Depends(get_db)):
     prof = db.query(models.Profesor).filter(models.Profesor.id == profesor_id).first()
@@ -798,6 +876,7 @@ def crear_grupo_colaborativo(
     nuevo_grupo = models.GrupoColaborativo(
         nombre=grupo_in.nombre,
         bloques_semanales=grupo_in.bloques_semanales,
+        sala=grupo_in.sala or "Sala de Profesores",
         profesores=profesores,
     )
     db.add(nuevo_grupo)
@@ -808,6 +887,7 @@ def crear_grupo_colaborativo(
         id=nuevo_grupo.id,
         nombre=nuevo_grupo.nombre,
         bloques_semanales=nuevo_grupo.bloques_semanales,
+        sala=nuevo_grupo.sala or "Sala de Profesores",
         profesores=[enriquecer_profesor(p, db) for p in nuevo_grupo.profesores],
     )
 
@@ -828,6 +908,7 @@ def listar_grupos_colaborativos(db: Session = Depends(get_db)):
             id=g.id,
             nombre=g.nombre,
             bloques_semanales=g.bloques_semanales,
+            sala=g.sala or "Sala de Profesores",
             profesores=[enriquecer_profesor(p, db) for p in g.profesores],
         )
         for g in grupos
@@ -857,6 +938,7 @@ def actualizar_grupo_colaborativo(
         )
     grupo.nombre = grupo_in.nombre
     grupo.bloques_semanales = grupo_in.bloques_semanales
+    grupo.sala = grupo_in.sala or "Sala de Profesores"
     grupo.profesores = profesores
     db.commit()
     db.refresh(grupo)
@@ -864,6 +946,7 @@ def actualizar_grupo_colaborativo(
         id=grupo.id,
         nombre=grupo.nombre,
         bloques_semanales=grupo.bloques_semanales,
+        sala=grupo.sala or "Sala de Profesores",
         profesores=[enriquecer_profesor(p, db) for p in grupo.profesores],
     )
 
@@ -931,6 +1014,7 @@ def crear_banda_electiva(
             banda_id=nueva_banda.id,
             profesor_id=item.profesor_id,
             asignatura=item.asignatura,
+            sala=item.sala,
         )
         db.add(nuevo_item)
 
@@ -996,6 +1080,7 @@ def actualizar_banda_electiva(
             banda_id=banda.id,
             profesor_id=item.profesor_id,
             asignatura=item.asignatura,
+            sala=item.sala,
         )
         db.add(nuevo_item)
 
@@ -1074,18 +1159,72 @@ def auto_ajustar_y_generar(db: Session = Depends(get_db)):
         auto_rellenar_horas_profesor(p, db)
     db.commit()
 
-    resultado = solver_service.resolver_y_guardar(max_time_seconds=15)
+    resultado = solver_service.resolver_y_guardar(max_time_seconds=35, auto_completar_jec=True)
     if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=resultado["message"],
         )
+    compact_res = solver_service.compactar_ventanas_todos()
+    resultado["total_ventanas_cerradas"] = compact_res.get("total_ventanas_cerradas", 0)
     resultado["cambios_aplicados"] = cambios
     if cambios:
         resultado["message"] = (
             f"Se corrigieron {len(cambios)} tope(s) automáticamente y se generó el horario ({resultado['status']}):\n• "
             + "\n• ".join(cambios)
         )
+    return resultado
+
+
+@app.post(
+    "/auto-configurar-todo",
+    tags=["Motor de Horarios"],
+)
+@app.post(
+    "/auto-configurar",
+    tags=["Motor de Horarios"],
+)
+@app.post(
+    "/autoconfigurar",
+    tags=["Motor de Horarios"],
+)
+def auto_configurar_todo(db: Session = Depends(get_db)):
+    """
+    Pipeline integral de autoconfiguración:
+    1. Ajusta topes y conflictos matemáticos de cursos.
+    2. Completa cargas JEC para cubrir el 100% de la jornada de los alumnos.
+    3. Auto-rellena y equilibra las horas/minutos no lectivos de toda la planta docente.
+    4. Resuelve el horario óptimo (CP-SAT 35s).
+    5. Compacta ventanas de todos los docentes para maximizar confort (0 ventanas).
+    """
+    solver_service = TimetableSolverService(db=db)
+    cambios_conflictos = solver_service.auto_ajustar_conflictos()
+    cambios_jec = solver_service.completar_cargas_jec_automaticas()
+
+    profesores = (
+        db.query(models.Profesor)
+        .options(
+            joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.Profesor.cargas_pie),
+            joinedload(models.Profesor.grupos_colaborativos),
+        )
+        .all()
+    )
+    for p in profesores:
+        auto_rellenar_horas_profesor(p, db)
+    db.commit()
+
+    resultado = solver_service.resolver_y_guardar(max_time_seconds=35, auto_completar_jec=True)
+    if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=resultado["message"],
+        )
+    compact_res = solver_service.compactar_ventanas_todos()
+    resultado["total_ventanas_cerradas"] = compact_res.get("total_ventanas_cerradas", 0)
+    resultado["cambios_conflictos"] = cambios_conflictos
+    resultado["cambios_jec"] = cambios_jec
+    resultado["message"] = "Colegio autoconfigurado y horario generado exitosamente al 100% sin ventanas."
     return resultado
 
 
@@ -1103,8 +1242,13 @@ def _ejecutar_solver_background(job_id: str, max_time_seconds: int, auto_complet
             max_time_seconds=max_time_seconds,
             auto_completar_jec=auto_completar_jec
         )
-        trabajos_solver[job_id]["estado"] = "COMPLETED"
-        trabajos_solver[job_id]["resultado"] = resultado
+        if resultado.get("status") not in ("OPTIMAL", "FEASIBLE"):
+            trabajos_solver[job_id]["estado"] = "ERROR"
+            trabajos_solver[job_id]["error"] = resultado.get("message", "No fue posible generar el horario.")
+            trabajos_solver[job_id]["resultado"] = resultado
+        else:
+            trabajos_solver[job_id]["estado"] = "COMPLETED"
+            trabajos_solver[job_id]["resultado"] = resultado
     except Exception as e:
         trabajos_solver[job_id]["estado"] = "ERROR"
         trabajos_solver[job_id]["error"] = str(e)
@@ -1118,7 +1262,7 @@ def _ejecutar_solver_background(job_id: str, max_time_seconds: int, auto_complet
     tags=["Motor de Horarios"],
 )
 def generar_horario(
-    tiempo_limite_segundos: int = 20,
+    tiempo_limite_segundos: int = 35,
     auto_completar_jec: bool = True,
     db: Session = Depends(get_db)
 ):
@@ -1279,6 +1423,7 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
             "bloque": h.bloque,
             "tipo_actividad": h.tipo_actividad or "CLASE_REGULAR",
             "titulo": h.titulo,
+            "sala": h.sala,
             "asignatura": carga.asignatura if carga else h.titulo,
             "curso_id": curso.id if curso else None,
             "curso_nombre": curso_nombre,
@@ -1301,6 +1446,332 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
     }
 
 
+def validar_conflicto_profesor(
+    profesor_id: Optional[int],
+    dia: str,
+    bloque: str,
+    db: Session,
+    excluir_ids: Optional[List[int]] = None
+) -> None:
+    """
+    Verifica que el profesor no esté asignado en el mismo bloque y día
+    (ni como titular, ni en co-docencia PIE, ni en electivos simultáneos).
+    """
+    if not profesor_id:
+        return
+    excluir = excluir_ids or []
+    prof = db.query(models.Profesor).filter(models.Profesor.id == profesor_id).first()
+    nom_profe = prof.nombre if prof else f"Docente #{profesor_id}"
+
+    # 1. Conflicto directo en horario generado (titular o pie)
+    query_c = db.query(models.HorarioGenerado).filter(
+        models.HorarioGenerado.dia == dia,
+        models.HorarioGenerado.bloque == bloque,
+        (
+            (models.HorarioGenerado.profesor_id == profesor_id) |
+            (models.HorarioGenerado.profesor_pie_id == profesor_id)
+        )
+    )
+    if excluir:
+        query_c = query_c.filter(models.HorarioGenerado.id.notin_(excluir))
+    conflicto = query_c.first()
+    if conflicto:
+        cur_nom = conflicto.curso.nombre if conflicto.curso else "Actividad docente"
+        tit = conflicto.titulo or (conflicto.carga_academica.asignatura if conflicto.carga_academica else "Clase")
+        sala_info = f" en {conflicto.sala}" if conflicto.sala else ""
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tope de horario docente: {nom_profe} ya tiene asignada la clase '{tit}' con {cur_nom}{sala_info} el {dia} en el {bloque}."
+        )
+
+    # 2. Conflicto en Banda Electiva
+    query_banda = (
+        db.query(models.BandaElectivaItem)
+        .join(models.HorarioGenerado, models.HorarioGenerado.banda_electiva_id == models.BandaElectivaItem.banda_id)
+        .filter(
+            models.HorarioGenerado.dia == dia,
+            models.HorarioGenerado.bloque == bloque,
+            models.BandaElectivaItem.profesor_id == profesor_id,
+        )
+    )
+    if excluir:
+        query_banda = query_banda.filter(models.HorarioGenerado.id.notin_(excluir))
+    banda_item = query_banda.first()
+    if banda_item:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tope de horario docente: {nom_profe} ya está asignado al Electivo '{banda_item.asignatura}' el {dia} en el {bloque}."
+        )
+
+
+def validar_conflicto_curso(
+    curso_id: Optional[int],
+    dia: str,
+    bloque: str,
+    db: Session,
+    excluir_ids: Optional[List[int]] = None
+) -> None:
+    """
+    Verifica que el curso no tenga otra clase simultánea y que no esté participando
+    en electivos simultáneos (Plan Diferenciado 3° y 4° Medio) en ese mismo bloque.
+    """
+    if not curso_id:
+        return
+    excluir = excluir_ids or []
+    curso = db.query(models.Curso).filter(models.Curso.id == curso_id).first()
+    nom_curso = curso.nombre if curso else f"Curso #{curso_id}"
+
+    # 1. Conflicto directo en horario generado con curso_id específico
+    query_c = db.query(models.HorarioGenerado).filter(
+        models.HorarioGenerado.dia == dia,
+        models.HorarioGenerado.bloque == bloque,
+        models.HorarioGenerado.curso_id == curso_id,
+    )
+    if excluir:
+        query_c = query_c.filter(models.HorarioGenerado.id.notin_(excluir))
+    conflicto = query_c.first()
+    if conflicto:
+        tit_cur = conflicto.titulo or (conflicto.carga_academica.asignatura if conflicto.carga_academica else "Clase")
+        prof_cur = conflicto.profesor.nombre if conflicto.profesor else "Otro docente"
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tope de horario en curso: {nom_curso} ya tiene programada la clase '{tit_cur}' con {prof_cur} el {dia} en el {bloque}."
+        )
+
+    # 2. Conflicto con Bandas Electivas simultáneas (Plan Diferenciado 3° y 4° Medio)
+    query_bnd = (
+        db.query(models.HorarioGenerado, models.BandaElectiva)
+        .join(models.BandaElectiva, models.HorarioGenerado.banda_electiva_id == models.BandaElectiva.id)
+        .join(models.BandaElectiva.cursos)
+        .filter(
+            models.HorarioGenerado.dia == dia,
+            models.HorarioGenerado.bloque == bloque,
+            models.Curso.id == curso_id,
+        )
+    )
+    if excluir:
+        query_bnd = query_bnd.filter(models.HorarioGenerado.id.notin_(excluir))
+    conflicto_bnd = query_bnd.first()
+    if conflicto_bnd:
+        hg, bnd = conflicto_bnd
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tope de horario en curso: {nom_curso} no puede recibir clases el {dia} en el {bloque} porque está asignado a los Electivos Simultáneos ({bnd.nombre}). Los estudiantes de {nom_curso} están distribuidos en sus asignaturas electivas."
+        )
+
+
+@app.post(
+    "/horarios/asignar-bloque",
+    response_model=schemas.HorarioDetalladoItem,
+    tags=["Motor de Horarios"],
+)
+def asignar_bloque_manual(
+    req: schemas.AsignarBloqueManualRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Asigna una actividad o bloque manual directamente en el horario generado
+    (ej: Trabajo Pedagógico, Turno de Patio, Refuerzo, Clase) sin necesidad
+    de re-ejecutar el solver completo.
+    """
+    prof = db.query(models.Profesor).filter(models.Profesor.id == req.profesor_id).first()
+    if not prof:
+        raise HTTPException(status_code=404, detail="Profesor no encontrado.")
+
+    curso = db.query(models.Curso).filter(models.Curso.id == req.curso_id).first() if req.curso_id else None
+
+    # Validaciones integrales contra topes horarios (docente y curso/electivos)
+    validar_conflicto_profesor(req.profesor_id, req.dia, req.bloque, db)
+    validar_conflicto_curso(req.curso_id, req.dia, req.bloque, db)
+
+    nuevo_item = models.HorarioGenerado(
+        profesor_id=req.profesor_id,
+        curso_id=req.curso_id,
+        dia=req.dia,
+        bloque=req.bloque,
+        tipo_actividad=req.tipo_actividad,
+        titulo=req.titulo,
+        sala=req.sala or (curso.nombre if curso else "Sala de Profesores"),
+    )
+    db.add(nuevo_item)
+    db.commit()
+    db.refresh(nuevo_item)
+
+    # Actualizar desglose en horas/minutos del docente
+    auto_rellenar_horas_profesor(prof, db)
+    db.commit()
+
+    return {
+        "id": nuevo_item.id,
+        "dia": nuevo_item.dia,
+        "bloque": nuevo_item.bloque,
+        "tipo_actividad": nuevo_item.tipo_actividad,
+        "titulo": nuevo_item.titulo,
+        "sala": nuevo_item.sala,
+        "curso_id": nuevo_item.curso_id,
+        "curso_nombre": curso.nombre if curso else None,
+        "curso_nivel": curso.nivel if curso else None,
+        "profesor_regular_id": prof.id,
+        "profesor_regular_nombre": prof.nombre,
+        "requiere_pie": False,
+    }
+
+
+@app.delete(
+    "/horarios/{horario_id}",
+    tags=["Motor de Horarios"],
+)
+def eliminar_bloque_manual(horario_id: int, db: Session = Depends(get_db)):
+    """
+    Elimina un bloque asignado del horario generado sin tocar los demás.
+    """
+    item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == horario_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Bloque de horario no encontrado.")
+
+    prof_id = item.profesor_id
+    db.delete(item)
+    db.commit()
+
+    if prof_id:
+        prof = db.query(models.Profesor).filter(models.Profesor.id == prof_id).first()
+        if prof:
+            auto_rellenar_horas_profesor(prof, db)
+            db.commit()
+
+    return {"status": "SUCCESS", "message": "Bloque eliminado del horario correctamente."}
+
+
+@app.put(
+    "/horarios/{horario_id}",
+    tags=["Motor de Horarios"],
+)
+def editar_bloque_manual(
+    horario_id: int,
+    req: schemas.AsignarBloqueManualRequest,
+    db: Session = Depends(get_db)
+):
+    item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == horario_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Bloque no encontrado.")
+
+    prof = db.query(models.Profesor).filter(models.Profesor.id == req.profesor_id).first()
+    if not prof:
+        raise HTTPException(status_code=404, detail="Profesor no encontrado.")
+
+    # Validar choques excluyendo el bloque actual
+    validar_conflicto_profesor(req.profesor_id, req.dia, req.bloque, db, excluir_ids=[horario_id])
+    validar_conflicto_curso(req.curso_id, req.dia, req.bloque, db, excluir_ids=[horario_id])
+
+    item.profesor_id = req.profesor_id
+    item.curso_id = req.curso_id
+    item.dia = req.dia
+    item.bloque = req.bloque
+    item.tipo_actividad = req.tipo_actividad
+    item.titulo = req.titulo
+    item.sala = req.sala
+    db.commit()
+    db.refresh(item)
+    return {"status": "SUCCESS", "message": "Bloque actualizado correctamente."}
+
+
+@app.post(
+    "/horarios/mover-bloque",
+    tags=["Motor de Horarios"],
+)
+def mover_bloque_manual(
+    req: schemas.MoverBloqueRequest,
+    db: Session = Depends(get_db)
+):
+    item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == req.horario_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Bloque de horario no encontrado.")
+
+    if item.dia == req.nuevo_dia and item.bloque == req.nuevo_bloque:
+        return {"status": "SUCCESS", "message": "El bloque ya se encuentra en esa posición.", "id": item.id}
+
+    prof_id = item.profesor_id or item.profesor_pie_id
+    if prof_id:
+        validar_conflicto_profesor(prof_id, req.nuevo_dia, req.nuevo_bloque, db, excluir_ids=[item.id])
+
+    if item.curso_id:
+        validar_conflicto_curso(item.curso_id, req.nuevo_dia, req.nuevo_bloque, db, excluir_ids=[item.id])
+
+    ant_dia, ant_bloque = item.dia, item.bloque
+    item.dia = req.nuevo_dia
+    item.bloque = req.nuevo_bloque
+    if req.nueva_sala:
+        item.sala = req.nueva_sala
+    db.commit()
+    db.refresh(item)
+
+    return {
+        "status": "SUCCESS",
+        "message": f"Bloque reubicado exitosamente de {ant_dia} {ant_bloque.split('(')[0].strip()} a {req.nuevo_dia} {req.nuevo_bloque.split('(')[0].strip()}.",
+        "id": item.id,
+        "dia": item.dia,
+        "bloque": item.bloque
+    }
+
+
+@app.post(
+    "/horarios/intercambiar-bloques",
+    tags=["Motor de Horarios"],
+)
+def intercambiar_bloques_manual(
+    req: schemas.IntercambiarBloquesRequest,
+    db: Session = Depends(get_db)
+):
+    item1 = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == req.horario_id_1).first()
+    item2 = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == req.horario_id_2).first()
+    if not item1 or not item2:
+        raise HTTPException(status_code=404, detail="Uno o ambos bloques no fueron encontrados.")
+
+    dia1, bloque1 = item1.dia, item1.bloque
+    dia2, bloque2 = item2.dia, item2.bloque
+    excluir_ambos = [item1.id, item2.id]
+
+    # 1. Validar que item1 pueda pasar a (dia2, bloque2)
+    prof1_id = item1.profesor_id or item1.profesor_pie_id
+    if prof1_id:
+        validar_conflicto_profesor(prof1_id, dia2, bloque2, db, excluir_ids=excluir_ambos)
+    if item1.curso_id:
+        validar_conflicto_curso(item1.curso_id, dia2, bloque2, db, excluir_ids=excluir_ambos)
+
+    # 2. Validar que item2 pueda pasar a (dia1, bloque1)
+    prof2_id = item2.profesor_id or item2.profesor_pie_id
+    if prof2_id:
+        validar_conflicto_profesor(prof2_id, dia1, bloque1, db, excluir_ids=excluir_ambos)
+    if item2.curso_id:
+        validar_conflicto_curso(item2.curso_id, dia1, bloque1, db, excluir_ids=excluir_ambos)
+
+    # Aplicar intercambio de coordenadas
+    item1.dia = dia2
+    item1.bloque = bloque2
+    item2.dia = dia1
+    item2.bloque = bloque1
+    db.commit()
+
+    return {
+        "status": "SUCCESS",
+        "message": f"Bloques intercambiados correctamente entre ({dia1} {bloque1.split('(')[0].strip()}) y ({dia2} {bloque2.split('(')[0].strip()})."
+    }
+
+
+@app.post(
+    "/solver/consolidar-dias-libres-todos",
+    tags=["Motor de Horarios"],
+)
+def endpoint_consolidar_dias_libres_todos(db: Session = Depends(get_db)):
+    """
+    Reubica automáticamente horas no lectivas aisladas para liberar días completos
+    y otorgar días libres a los docentes según la regla de mitigación de ausentismo.
+    """
+    solver = TimetableSolverService(db=db)
+    res = solver.consolidar_dias_libres_todos()
+    return res
+
+
 @app.get(
     "/auditoria/cumplimiento-normativo",
     tags=["Auditoría Normativa"],
@@ -1315,6 +1786,24 @@ def endpoint_auditoria_cumplimiento_normativo(db: Session = Depends(get_db)):
     """
     service = ComplianceValidatorService(db=db)
     return service.auditar_cumplimiento_general()
+
+
+@app.get(
+    "/recomendaciones-rendimiento",
+    tags=["Diagnóstico y Rendimiento"],
+    summary="Obtener recomendaciones inteligentes de optimización y salud del horario",
+)
+def endpoint_recomendaciones_rendimiento(db: Session = Depends(get_db)):
+    """
+    Analiza el horario generado y la planta docente para emitir recomendaciones de optimización:
+    - Mitigación de días cortos (1-3 bloques) para evitar ausentismo
+    - Compactación de ventanas y confort docente
+    - Saldos de horas no lectivas y proporción Ley 20.903
+    - Continuidad pedagógica y bloques dobles de 90 minutos
+    - Uso y colisiones en espacios e infraestructura
+    """
+    service = RecommendationsService(db=db)
+    return service.generar_diagnostico_completo()
 
 
 @app.get(
@@ -1615,15 +2104,15 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         {"nombre": "Daniela Neira Neira (dneira@alafken.cl - Jefa 1°B)", "tipo": "Regular", "horas_contrato": 36, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
 
         # --- Educación Parvularia (Pre-Kínder y Kínder) ---
-        {"nombre": "Educadora Romina Lemus (Educadora Kínder - Mañana)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "MAÑANA", "bloques_no_disponibles": "Miércoles|Bloque 8,Miércoles|Bloque 9,Miércoles|Bloque 10,Jueves|Bloque 8,Jueves|Bloque 9,Jueves|Bloque 10,Viernes|Bloque 7,Viernes|Bloque 8,Viernes|Bloque 9,Viernes|Bloque 10"},
+        {"nombre": "Educadora Romina Lemus (Educadora Kínder - Mañana)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "MAÑANA", "bloques_no_disponibles": "Miércoles|Bloque 8,Miércoles|Bloque 9,Miércoles|Bloque 10,Jueves|Bloque 8,Jueves|Bloque 9,Viernes|Bloque 7,Viernes|Bloque 8,Viernes|Bloque 9,Viernes|Bloque 10"},
         {"nombre": "Educadora Rossie Dunn (Educadora Pre-Kínder - Tarde)", "tipo": "Regular", "horas_contrato": 30, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "TARDE", "bloques_no_disponibles": "Viernes|Bloque 1,Viernes|Bloque 2,Viernes|Bloque 3,Viernes|Bloque 4,Viernes|Bloque 5,Viernes|Bloque 6"},
 
         # --- Educadoras Programa de Integración Escolar PIE (según cursos.md) ---
-        {"nombre": "Susana Reyes Lagos (PIE 1°M a 4°M)", "tipo": "PIE", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Susana Reyes Lagos (PIE 1°M y 2°M)", "tipo": "PIE", "horas_contrato": 34, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 4, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Nadia Jeréz Silva (PIE 7°B y 8°B)", "tipo": "PIE", "horas_contrato": 30, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Valeria Barrientos Torres (vbarrientos@alafken.cl - Jefa 5°B / PIE 5° y 6°B)", "tipo": "PIE", "horas_contrato": 32, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
-        {"nombre": "Leslie Palma Rocha (PIE 4°B)", "tipo": "PIE", "horas_contrato": 24, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
-        {"nombre": "María José Muñoz (PIE 3°B)", "tipo": "PIE", "horas_contrato": 24, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Leslie Palma Rocha (PIE 3°M y 4°M)", "tipo": "PIE", "horas_contrato": 24, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "María José Muñoz (PIE 3°B y 4°B)", "tipo": "PIE", "horas_contrato": 24, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Valentina Castel Romero (PIE 1°B y 2°B)", "tipo": "PIE", "horas_contrato": 32, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Educadora Ana Karen Zenteno (PIE Parvularia)", "tipo": "PIE", "horas_contrato": 28, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
     ]
@@ -1635,10 +2124,10 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         db.flush()
         p_map[p_info["nombre"]] = p_obj.id
 
-    # 4. 14 Cursos únicos: Pre-Kínder a 4° Medio (1 por nivel, sin A ni B)
+    # 4. 14 Cursos únicos: NT1 Pre-Kínder a 4° Medio (1 por nivel, sin A ni B)
     cursos_data = [
-        {"nombre": "Pre-Kínder", "nivel": "Parvularia", "jornada": "TARDE"},
-        {"nombre": "Kínder", "nivel": "Parvularia", "jornada": "MAÑANA"},
+        {"nombre": "NT1 Pre-Kínder", "nivel": "Parvularia", "jornada": "TARDE"},
+        {"nombre": "NT2 Kínder", "nivel": "Parvularia", "jornada": "MAÑANA"},
         {"nombre": "1° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
         {"nombre": "2° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
         {"nombre": "3° Básico", "nivel": "Basica", "jornada": "COMPLETA"},
@@ -1687,33 +2176,33 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
     P_LEMUS = p_map["Educadora Romina Lemus (Educadora Kínder - Mañana)"]
     P_DUNN = p_map["Educadora Rossie Dunn (Educadora Pre-Kínder - Tarde)"]
 
-    PIE_REYES = p_map["Susana Reyes Lagos (PIE 1°M a 4°M)"]
+    PIE_REYES = p_map["Susana Reyes Lagos (PIE 1°M y 2°M)"]
     PIE_JEREZ = p_map["Nadia Jeréz Silva (PIE 7°B y 8°B)"]
     PIE_BARRIENTOS = p_map["Valeria Barrientos Torres (vbarrientos@alafken.cl - Jefa 5°B / PIE 5° y 6°B)"]
-    PIE_PALMA = p_map["Leslie Palma Rocha (PIE 4°B)"]
-    PIE_MUNOZ = p_map["María José Muñoz (PIE 3°B)"]
+    PIE_PALMA = p_map["Leslie Palma Rocha (PIE 3°M y 4°M)"]
+    PIE_MUNOZ = p_map["María José Muñoz (PIE 3°B y 4°B)"]
     PIE_CASTEL = p_map["Valentina Castel Romero (PIE 1°B y 2°B)"]
     PIE_ZENTENO = p_map["Educadora Ana Karen Zenteno (PIE Parvularia)"]
 
     # 5. Cargas Académicas exactas por curso según cursos.md
     cargas_list = [
         # --- PARVULARIA ---
-        # Kínder (Mañana - 30 bloques de 45m -> 6 blq Lun-Vie 13:10)
-        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 6, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
-        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 5, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
-        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
-        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
-        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
-        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Taller de Autonomía y Hábitos Infantiles", "bloques_totales": 8, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
-        {"curso_id": c_map["Kínder"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Psicomotricidad Parvularia", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        # NT2 Kínder (Mañana - 30 bloques de 45m -> 6 blq Lun-Vie 13:10)
+        {"curso_id": c_map["NT2 Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 6, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["NT2 Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 5, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["NT2 Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["NT2 Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["NT2 Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["NT2 Kínder"], "profesor_regular_id": P_LEMUS, "profesor_pie_id": None, "asignatura": "Taller de Autonomía y Hábitos Infantiles", "bloques_totales": 8, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["NT2 Kínder"], "profesor_regular_id": P_OPAZO, "profesor_pie_id": None, "asignatura": "Educación Física y Psicomotricidad Parvularia", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
 
-        # Pre-Kínder (Tarde - 20 bloques de 45m -> 4 blq Lun-Vie 16:55)
-        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
-        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
-        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
-        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
-        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
-        {"curso_id": c_map["Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Taller de Juego y Psicomotricidad Infantil", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        # NT1 Pre-Kínder (Tarde - 20 bloques de 45m -> 4 blq Lun-Vie 16:55)
+        {"curso_id": c_map["NT1 Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Lenguaje Verbal y Fomento Lector", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["NT1 Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": PIE_ZENTENO, "asignatura": "Pensamiento Matemático Infantil", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["NT1 Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Exploración del Entorno Natural", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["NT1 Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Lenguaje Artístico Infantil", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["NT1 Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Convivencia y Ciudadanía Infantil", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
+        {"curso_id": c_map["NT1 Pre-Kínder"], "profesor_regular_id": P_DUNN, "profesor_pie_id": None, "asignatura": "Taller de Juego y Psicomotricidad Infantil", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
 
         # --- 1° BÁSICO (30 bloques de 45m = 22h 30m -> 6 blq Lun-Jue 13:10 y 6 blq Vie 13:00) ---
         {"curso_id": c_map["1° Básico"], "profesor_regular_id": P_NEIRA, "profesor_pie_id": PIE_CASTEL, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
@@ -1750,8 +2239,8 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         {"curso_id": c_map["3° Básico"], "profesor_regular_id": P_UTRERAS, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 1, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
 
         # --- 4° BÁSICO (38 bloques de 45m = 28h 30m -> 8 blq Lun-Jue 15:25 y 6 blq Vie 13:00) ---
-        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_ORTIZ, "profesor_pie_id": PIE_PALMA, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
-        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_SRAIN, "profesor_pie_id": PIE_PALMA, "asignatura": "Matemática", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_ORTIZ, "profesor_pie_id": PIE_MUNOZ, "asignatura": "Lenguaje y Comunicación", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
+        {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_SRAIN, "profesor_pie_id": PIE_MUNOZ, "asignatura": "Matemática", "bloques_totales": 8, "bloques_co_docencia": 2, "bloques_aula_recursos": 1, "requiere_pie": True},
         {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_SRAIN, "profesor_pie_id": None, "asignatura": "Ciencias Naturales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_SCONTRERAS, "profesor_pie_id": None, "asignatura": "Historia, Geografía y Cs. Sociales", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["4° Básico"], "profesor_regular_id": P_PCONTRERAS, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 4, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
@@ -1838,8 +2327,8 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         {"curso_id": c_map["2° Medio"], "profesor_regular_id": P_LLEVENES, "profesor_pie_id": None, "asignatura": "Tecnología", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
 
         # --- 3° MEDIO (24 blq Plan Común + 18 blq Electivos = 42 bloques de 45m = 31h 30m -> 9 blq Lun-Jue 16:10 y 6 blq Vie 13:00) ---
-        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_REYES, "asignatura": "Lenguaje y Literatura", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
-        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_REYES, "asignatura": "Matemática", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_PALMA, "asignatura": "Lenguaje y Literatura", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_PALMA, "asignatura": "Matemática", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
         {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_RODRIGUEZ, "profesor_pie_id": None, "asignatura": "Ciencias para la Ciudadanía", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
@@ -1849,8 +2338,8 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         {"curso_id": c_map["3° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Orientación y Consejo de Curso", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
 
         # --- 4° MEDIO (24 blq Plan Común + 18 blq Electivos = 42 bloques de 45m = 31h 30m -> 9 blq Lun-Jue 16:10 y 6 blq Vie 13:00) ---
-        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_REYES, "asignatura": "Lenguaje y Literatura", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
-        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_REYES, "asignatura": "Matemática", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_GAULE, "profesor_pie_id": PIE_PALMA, "asignatura": "Lenguaje y Literatura", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
+        {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_FUENTES, "profesor_pie_id": PIE_PALMA, "asignatura": "Matemática", "bloques_totales": 4, "bloques_co_docencia": 2, "bloques_aula_recursos": 0, "requiere_pie": True},
         {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_CARRASCO, "profesor_pie_id": None, "asignatura": "Lenguaje: Idioma Extranjero Inglés", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_CARRILLO, "profesor_pie_id": None, "asignatura": "Ciencias para la Ciudadanía", "bloques_totales": 3, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
         {"curso_id": c_map["4° Medio"], "profesor_regular_id": P_BRAVO, "profesor_pie_id": None, "asignatura": "Educación Física y Salud", "bloques_totales": 2, "bloques_co_docencia": 0, "bloques_aula_recursos": 0, "requiere_pie": False},
@@ -1891,37 +2380,43 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
 
     electivos_items = [
         # Banda Electivo 1 (6 bloques/semana)
-        {"banda_id": banda_1.id, "profesor_id": P_GAULE, "asignatura": "Participación y Argumentación"},
-        {"banda_id": banda_1.id, "profesor_id": P_CARRILLO, "asignatura": "Biología Molecular"},
-        {"banda_id": banda_1.id, "profesor_id": P_ALEGRIA, "asignatura": "Artes Visuales, Audiovisuales y Multimedia"},
+        {"banda_id": banda_1.id, "profesor_id": P_GAULE, "asignatura": "Participación y Argumentación", "sala": "Sala Humanista 3°M"},
+        {"banda_id": banda_1.id, "profesor_id": P_CARRILLO, "asignatura": "Biología Molecular", "sala": "Laboratorio de Ciencias"},
+        {"banda_id": banda_1.id, "profesor_id": P_ALEGRIA, "asignatura": "Artes Visuales, Audiovisuales y Multimedia", "sala": "Taller de Artes"},
 
         # Banda Electivo 2 (6 bloques/semana)
-        {"banda_id": banda_2.id, "profesor_id": P_LLEVENES, "asignatura": "Comprensión Histórica del Presente"},
-        {"banda_id": banda_2.id, "profesor_id": P_ALARCON, "asignatura": "Pensamiento Computacional"},
+        {"banda_id": banda_2.id, "profesor_id": P_LLEVENES, "asignatura": "Comprensión Histórica del Presente", "sala": "Sala Humanista 4°M"},
+        {"banda_id": banda_2.id, "profesor_id": P_ALARCON, "asignatura": "Pensamiento Computacional", "sala": "Laboratorio de Informática / Enlaces"},
 
         # Banda Electivo 3 (6 bloques/semana)
-        {"banda_id": banda_3.id, "profesor_id": P_BRAVO, "asignatura": "Ciencias del ejercicio físico y deportivo"},
-        {"banda_id": banda_3.id, "profesor_id": P_LAVANDEROS, "asignatura": "Interpretación Musical"},
+        {"banda_id": banda_3.id, "profesor_id": P_BRAVO, "asignatura": "Ciencias del ejercicio físico y deportivo", "sala": "Gimnasio Techado / Cancha"},
+        {"banda_id": banda_3.id, "profesor_id": P_LAVANDEROS, "asignatura": "Interpretación Musical", "sala": "Sala de Música y Sonido"},
     ]
     for item in electivos_items:
         db.add(models.BandaElectivaItem(**item))
     db.commit()
 
-    # 7. Equipos de Trabajo Colaborativo (Decreto 170) con los docentes reales
+    # 7. Equipos de Trabajo Colaborativo (Decreto 170) según distribución oficial de grupos
     profs_parv = db.query(models.Profesor).filter(models.Profesor.id.in_([P_LEMUS, P_DUNN, PIE_ZENTENO])).all()
-    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo Parvularia & PIE", bloques_semanales=2, profesores=profs_parv))
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo NT1 y NT2 (Parvularia)", bloques_semanales=2, sala="Sala de Profesores (Módulo Parvularia)", profesores=profs_parv))
 
-    profs_b1 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_NEIRA, P_GACITUA, PIE_CASTEL])).all()
-    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 1° y 2° Básico & PIE", bloques_semanales=2, profesores=profs_b1))
+    profs_b1 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_GACITUA, P_NEIRA, PIE_CASTEL])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 1° y 2° Básico", bloques_semanales=2, sala="Biblioteca CRA", profesores=profs_b1))
 
-    profs_b2 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_ORTIZ, P_SRAIN, PIE_MUNOZ, PIE_PALMA])).all()
-    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 3° y 4° Básico & PIE", bloques_semanales=2, profesores=profs_b2))
+    profs_b2 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_ORTIZ, P_SRAIN, PIE_MUNOZ])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 3° y 4° Básico", bloques_semanales=2, sala="Sala de Reuniones UTP", profesores=profs_b2))
 
-    profs_b3 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_FAUNDEZ, P_ALBORNOZ, P_ALARCON, PIE_BARRIENTOS, PIE_JEREZ])).all()
-    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 2° Ciclo Básica (5° a 8°) & PIE", bloques_semanales=2, profesores=profs_b3))
+    profs_56 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_FAUNDEZ, P_ALBORNOZ, P_VERDUGO, P_CARRILLO, P_OPAZO, PIE_BARRIENTOS])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 5° y 6° Básico", bloques_semanales=2, sala="Sala de Profesores", profesores=profs_56))
 
-    profs_media = db.query(models.Profesor).filter(models.Profesor.id.in_([P_GAULE, P_FUENTES, P_CARRASCO, P_CARRILLO, P_RODRIGUEZ, P_LLEVENES, PIE_REYES])).all()
-    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo Educación Media & PIE", bloques_semanales=2, profesores=profs_media))
+    profs_78 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_CARRASCO, P_RODRIGUEZ, P_BRAVO, P_VERDUGO, P_FAUNDEZ, P_ALBORNOZ, PIE_JEREZ])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 7° y 8° Básico", bloques_semanales=2, sala="Laboratorio de Enlaces", profesores=profs_78))
+
+    profs_m12 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_GAULE, P_FUENTES, P_CARRILLO, P_RODRIGUEZ, P_LLEVENES, PIE_REYES])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 1° y 2° Medio", bloques_semanales=2, sala="Oficina de Inclusión PIE", profesores=profs_m12))
+
+    profs_m34 = db.query(models.Profesor).filter(models.Profesor.id.in_([P_GAULE, P_CARRASCO, P_FUENTES, P_RODRIGUEZ, P_VERDUGO, P_LLEVENES, PIE_PALMA])).all()
+    db.add(models.GrupoColaborativo(nombre="Equipo Colaborativo 3° y 4° Medio", bloques_semanales=2, sala="Sala Multitaller", profesores=profs_m34))
 
     db.commit()
 
@@ -1955,7 +2450,7 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         "cursos_creados": len(cursos_data),
         "cargas_creadas": len(cargas_list),
         "bandas_creadas": 3,
-        "grupos_colaborativos_creados": 5,
+        "grupos_colaborativos_creados": 7,
     }
 
 

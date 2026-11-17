@@ -142,13 +142,15 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header Modal */}
-        <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
-          <div className="flex items-center gap-2.5">
-            <span className="p-2 bg-indigo-100 text-indigo-800 rounded-xl text-lg font-bold">🗂️</span>
+        <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold text-sm">
+              PH
+            </div>
             <div>
-              <h2 className="text-base font-black text-slate-900">
+              <h2 className="text-base font-bold text-slate-900">
                 Gestor de Versiones y Perfiles de Horario
               </h2>
               <p className="text-xs text-slate-500">
@@ -158,35 +160,34 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-xl hover:bg-slate-200/60 transition-colors font-bold text-sm cursor-pointer"
+            className="p-2 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-200 transition-colors font-bold text-sm cursor-pointer"
           >
             ✕
           </button>
         </div>
 
         {/* Contenido con Scroll */}
-        <div className="p-5 overflow-y-auto space-y-6 flex-1">
+        <div className="p-6 overflow-y-auto space-y-6 flex-1">
           {/* Formulario: Guardar Versión Actual */}
           <form
             onSubmit={handleGuardarActual}
-            className="p-4 bg-indigo-50/60 rounded-2xl border border-indigo-200/80 space-y-3"
+            className="p-5 bg-slate-50 rounded-xl border border-slate-200 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-indigo-950 uppercase tracking-wider flex items-center gap-1.5">
-                <span>💾</span>
-                <span>Guardar Horario Actual como Nueva Versión</span>
+              <span className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                Guardar Horario Actual como Nueva Versión
               </span>
-              <span className="text-[10px] text-indigo-600 font-bold">Congela el estado actual de la grilla</span>
+              <span className="text-xs text-slate-500 font-medium">Congela el estado actual de la grilla</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
                 <input
                   type="text"
                   value={nombreNuevo}
                   onChange={(e) => setNombreNuevo(e.target.value)}
                   placeholder="Ej: Horario Oficial 2026 - Versión A (0 Ventanas)"
-                  className="w-full text-xs bg-white border border-slate-300 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full text-sm bg-white border border-slate-300 rounded-lg px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   required
                 />
               </div>
@@ -194,9 +195,9 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
                 <button
                   type="submit"
                   disabled={guardando || !nombreNuevo.trim()}
-                  className="w-full h-full py-2 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                  className="w-full h-full py-2.5 px-5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-semibold rounded-lg shadow-sm transition-all cursor-pointer flex items-center justify-center"
                 >
-                  <span>{guardando ? 'Guardando...' : '💾 Guardar Versión'}</span>
+                  {guardando ? 'Guardando...' : 'Guardar Versión'}
                 </button>
               </div>
             </div>
@@ -207,7 +208,7 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
                 value={descNueva}
                 onChange={(e) => setDescNueva(e.target.value)}
                 placeholder="Observaciones opcionales (ej: 'Ajustado con 25 días libres y horas de coordinación martes')"
-                className="w-full text-xs bg-white border border-slate-300 rounded-xl px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-600"
+                className="w-full text-sm bg-white border border-slate-300 rounded-lg px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-600"
               />
             </div>
           </form>
@@ -215,16 +216,15 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
           {/* Listado de Versiones Guardadas */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                <span>📋</span>
-                <span>Versiones Guardadas en el Sistema ({perfiles.length})</span>
+              <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                Versiones Guardadas en el Sistema ({perfiles.length})
               </h3>
               <button
                 type="button"
                 onClick={cargarPerfiles}
-                className="text-[11px] text-slate-500 hover:text-slate-800 font-bold cursor-pointer"
+                className="text-xs text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
               >
-                🔄 Actualizar lista
+                Actualizar lista
               </button>
             </div>
 
@@ -234,14 +234,14 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
                 <p>Cargando versiones registradas...</p>
               </div>
             ) : perfiles.length === 0 ? (
-              <div className="p-8 text-center bg-slate-50 rounded-2xl border border-slate-200 text-slate-500 text-xs">
-                <p className="font-semibold">No hay versiones guardadas aún.</p>
-                <p className="text-[11px] mt-1 text-slate-400">
+              <div className="p-8 text-center bg-slate-50 rounded-xl border border-slate-200 text-slate-500 text-xs">
+                <p className="font-semibold text-sm">No hay versiones guardadas aún.</p>
+                <p className="text-xs mt-1 text-slate-400">
                   Usa el formulario de arriba para guardar la primera versión de tu horario.
                 </p>
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {perfiles.map((p) => {
                   const fechaStr = new Date(p.fecha_creacion).toLocaleDateString('es-CL', {
                     day: '2-digit',
@@ -254,26 +254,26 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
                   return (
                     <div
                       key={p.id}
-                      className={`p-4 rounded-2xl border transition-all ${
+                      className={`p-4 rounded-xl border transition-all ${
                         p.es_activo
-                          ? 'border-emerald-300 bg-emerald-50/50 shadow-2xs ring-1 ring-emerald-200'
+                          ? 'border-emerald-300 bg-emerald-50/60 shadow-xs ring-1 ring-emerald-200'
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
-                            <span className="font-extrabold text-sm text-slate-900">{p.nombre}</span>
+                            <span className="font-bold text-sm text-slate-900">{p.nombre}</span>
                             {p.es_activo && (
-                              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-600 text-white shadow-2xs">
-                                ★ ACTIVO EN SISTEMA
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-700 text-white">
+                                ACTIVO EN SISTEMA
                               </span>
                             )}
                           </div>
                           {p.descripcion && (
                             <p className="text-xs text-slate-600 leading-snug">{p.descripcion}</p>
                           )}
-                          <div className="text-[11px] text-slate-400 flex flex-wrap gap-x-3 pt-0.5">
+                          <div className="text-xs text-slate-500 flex flex-wrap gap-x-4 pt-1">
                             <span>Guardado: <strong>{fechaStr}</strong></span>
                             <span>Bloques: <strong>{p.total_bloques}</strong></span>
                             <span>Ventanas: <strong>{p.total_ventanas} blq</strong></span>
@@ -284,18 +284,17 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
 
                         <div className="flex items-center gap-2 shrink-0">
                           {p.es_activo ? (
-                            <span className="px-3 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-100 rounded-xl border border-emerald-300">
-                              ✓ En Pantalla
+                            <span className="px-4 py-2 text-xs font-semibold text-emerald-800 bg-emerald-100 rounded-lg border border-emerald-300">
+                              En Pantalla
                             </span>
                           ) : (
                             <button
                               type="button"
                               onClick={() => handleActivarPerfil(p)}
                               disabled={activandoId === p.id}
-                              className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
+                              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg shadow-sm transition-all cursor-pointer"
                             >
-                              <span>⚡</span>
-                              <span>{activandoId === p.id ? 'Activando...' : 'Cargar y Activar'}</span>
+                              {activandoId === p.id ? 'Activando...' : 'Cargar y Activar'}
                             </button>
                           )}
 
@@ -304,9 +303,9 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
                               type="button"
                               onClick={() => handleEliminarPerfil(p)}
                               title="Eliminar esta versión"
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer text-xs"
+                              className="px-3 py-2 text-rose-600 hover:text-rose-800 hover:bg-rose-50 border border-slate-200 rounded-lg transition-colors cursor-pointer text-xs font-medium"
                             >
-                              🗑️
+                              Eliminar
                             </button>
                           )}
                         </div>
@@ -320,11 +319,11 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-xs text-slate-500">
-          <span>💡 Puedes crear tantas versiones como necesites para rotaciones trimestrales o semestrales.</span>
+        <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-500">
+          <span>Información: Puedes registrar múltiples versiones para rotaciones trimestrales o semestrales.</span>
           <button
             onClick={onClose}
-            className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl transition-colors cursor-pointer"
+            className="px-5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold rounded-lg transition-colors cursor-pointer text-sm"
           >
             Cerrar
           </button>

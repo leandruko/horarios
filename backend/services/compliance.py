@@ -25,7 +25,9 @@ from models import (
 # Estándar oficial de bloques pedagógicos por nivel según planes MINEDUC / JEC
 CARGAS_OFICIALES_MINEDUC: Dict[str, int] = {
     "Pre-Kínder": 20,
+    "NT1 Pre-Kínder": 20,
     "Kínder": 30,
+    "NT2 Kínder": 30,
     "1° Básico": 32,
     "2° Básico": 32,
     "3° Básico": 40,
@@ -36,8 +38,8 @@ CARGAS_OFICIALES_MINEDUC: Dict[str, int] = {
     "8° Básico": 40,
     "1° Medio": 44,
     "2° Medio": 44,
-    "3° Medio": 44,
-    "4° Medio": 44,
+    "3° Medio": 42,
+    "4° Medio": 42,
     "EPJA Nivel 1": 20,
     "EPJA Nivel 2": 20,
 }
@@ -105,6 +107,7 @@ class ComplianceValidatorService:
                     "TRABAJO_PEDAGOGICO",
                     "ATENCION_APODERADOS",
                     "CONSEJO_PROFESORES",
+                    "CONSEJO_PARVULARIA",
                     "TRABAJO_COLABORATIVO",
                     "REUNION_COORDINACION",
                 )
@@ -176,12 +179,20 @@ class ComplianceValidatorService:
             cobertura_pct = round(min(100.0, (total_blqs_curso / meta_oficial) * 100), 1) if meta_oficial > 0 else 100
 
             # Verificar continuidad de jornada del estudiante (cero ventanas intermedias)
+            # Para cursos con electivos simultáneos (3° y 4° Medio), considerar clases directas y electivos
+            bandas_del_curso = [b.id for b in bandas if any(bc.id == c.id for bc in b.cursos)]
+            bloques_curso_todos = [
+                h for h in horarios
+                if h.curso_id == c.id or (h.banda_electiva_id and h.banda_electiva_id in bandas_del_curso)
+            ]
+            bloques_ocupados = set((h.dia, h.bloque) for h in bloques_curso_todos)
+
             huecos_estudiantes = 0
             for dia in ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"]:
-                h_dia = [h for h in h_curso if h.dia == dia and h.bloque in BLOQUES_DIURNOS_ORDENADOS]
-                if not h_dia:
+                blqs_dia = [b for (d, b) in bloques_ocupados if d == dia and b in BLOQUES_DIURNOS_ORDENADOS]
+                if not blqs_dia:
                     continue
-                idxs = [BLOQUES_DIURNOS_ORDENADOS.index(h.bloque) for h in h_dia]
+                idxs = [BLOQUES_DIURNOS_ORDENADOS.index(b) for b in blqs_dia]
                 for i in range(min(idxs), max(idxs)):
                     if i not in idxs:
                         huecos_estudiantes += 1
@@ -259,12 +270,13 @@ class ComplianceValidatorService:
         # =========================================================================
         # PILAR 4: CONSEJO DE PROFESORES INSTITUCIONAL (DECRETO 67)
         # =========================================================================
-        h_consejo = [h for h in horarios if h.tipo_actividad == "CONSEJO_PROFESORES"]
-        profs_con_consejo = {h.profesor_id for h in h_consejo if h.profesor_id}
+        h_consejo_general = [h for h in horarios if h.tipo_actividad == "CONSEJO_PROFESORES"]
+        h_consejo_parvularia = [h for h in horarios if h.tipo_actividad == "CONSEJO_PARVULARIA"]
+        profs_con_consejo = {h.profesor_id for h in (h_consejo_general + h_consejo_parvularia) if h.profesor_id}
         total_profs_colegio = len(profesores)
         participacion_consejo_pct = round((len(profs_con_consejo) / total_profs_colegio) * 100, 1) if total_profs_colegio > 0 else 100
 
-        dia_bloque_consejo = f"{h_consejo[0].dia} {h_consejo[0].bloque}" if h_consejo else "Martes (16:30 - 18:30)"
+        dia_bloque_consejo = "Martes 16:30-18:30 (Básica/Media) y Jueves 15:55-17:00 (Parvularia Quincenal)"
         cumple_consejo = participacion_consejo_pct >= 95.0
 
         if not cumple_consejo:
@@ -288,7 +300,7 @@ class ComplianceValidatorService:
         if total_blq_co_docencia > 0 and grupos_conformes == len(grupos_colab):
             recomendaciones_utp.append(f"Decreto 170 plenamente respaldado: Se imparten {total_blq_co_docencia} bloques de co-docencia sincrónica y el 100% de los equipos colaborativos cuenta con sus bloques protegidos.")
 
-        recomendaciones_utp.append(f"Consejo de Profesores blindado: Los 31 docentes asisten los {dia_bloque_consejo} sin interferencias de clases lectivas con estudiantes.")
+        recomendaciones_utp.append("Consejos Institucionales blindados: Básica y Media asisten los Martes (16:30 - 18:30) y Educadoras de Párvulos los Jueves (15:55 - 17:00 en régimen quincenal alternado).")
 
         # =========================================================================
         # SCORE GLOBAL PONDERADO

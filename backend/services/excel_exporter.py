@@ -204,6 +204,7 @@ class ExcelExportService:
             "Nivel",
             "Curso",
             "Asignatura / Actividad",
+            "Espacio / Sala",
             "Docente Regular / Responsable",
             "Co-Docencia PIE",
             "Tipo de Actividad",
@@ -256,6 +257,7 @@ class ExcelExportService:
                 curso_niv,
                 curso_nom,
                 h.titulo,
+                h.sala or "—",
                 prof_reg_nom,
                 prof_pie_nom,
                 h.tipo_actividad,
@@ -275,7 +277,7 @@ class ExcelExportService:
                     cell.fill = FILL_ELECTIVO
                 elif h.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO"):
                     cell.fill = FILL_NO_LECTIVA
-                elif h.tipo_actividad == "CONSEJO_PROFESORES":
+                elif h.tipo_actividad in ("CONSEJO_PROFESORES", "CONSEJO_PARVULARIA"):
                     cell.fill = FILL_CONSEJO
                 elif h.tipo_actividad == "TRABAJO_COLABORATIVO":
                     cell.fill = FILL_COLAB
@@ -364,6 +366,8 @@ class ExcelExportService:
 
                     if match:
                         texto_celda = match.titulo
+                        if match.sala:
+                            texto_celda += f" [{match.sala}]"
                         if match.profesor:
                             texto_celda += f"\nProf: {match.profesor.nombre.split()[0]}"
                         if match.profesor_pie:
@@ -470,14 +474,15 @@ class ExcelExportService:
 
                     if match:
                         curso_txt = f"[{match.curso.nombre}]" if match.curso else ""
-                        texto_celda = f"{match.titulo}\n{curso_txt}".strip()
+                        sala_txt = f"• {match.sala}" if match.sala else ""
+                        texto_celda = f"{match.titulo}\n{curso_txt} {sala_txt}".strip()
                         if match.tipo_actividad == "CO_DOCENCIA":
                             fill_celda = FILL_CO_DOCENCIA
                         elif match.tipo_actividad == "ELECTIVO":
                             fill_celda = FILL_ELECTIVO
                         elif match.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO"):
                             fill_celda = FILL_NO_LECTIVA
-                        elif match.tipo_actividad == "CONSEJO_PROFESORES":
+                        elif match.tipo_actividad in ("CONSEJO_PROFESORES", "CONSEJO_PARVULARIA"):
                             fill_celda = FILL_CONSEJO
                         elif match.tipo_actividad == "TRABAJO_COLABORATIVO":
                             fill_celda = FILL_COLAB

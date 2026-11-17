@@ -220,7 +220,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
       setCargando(true);
       const res = await fetch(`${apiBaseUrl}/profesores/auto-rellenar-todos`, { method: 'POST' });
       if (!res.ok) throw new Error('Error al auto-rellenar horas restantes.');
-      mostrarAviso('ok', '✨ Horas y minutos restantes rellenados automáticamente con Trabajo Pedagógico para todos los profesores.');
+      mostrarAviso('ok', 'Horas y minutos restantes rellenados automáticamente con Trabajo Pedagógico para todos los profesores.');
       await cargarDatos();
       onDataChange?.();
     } catch (e: any) {
@@ -344,6 +344,49 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
     }
   };
 
+  // =========================================================================
+  // 6. GUARDAR FILA DE GRUPO COLABORATIVO (DECRETO 170)
+  // =========================================================================
+  const handleGuardarGrupo = async (g: GrupoColaborativo) => {
+    try {
+      setGuardandoId(`grupo-${g.id}`);
+      const res = await fetch(`${apiBaseUrl}/grupos-colaborativos/${g.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombre: g.nombre,
+          bloques_semanales: Number(g.bloques_semanales),
+          sala: g.sala || 'Sala de Profesores',
+          profesores_ids: g.profesores ? g.profesores.map((p) => p.id) : [],
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Error al actualizar grupo colaborativo.');
+      }
+      mostrarAviso('ok', `Equipo Colaborativo "${g.nombre}" actualizado.`);
+      await cargarDatos();
+      onDataChange?.();
+    } catch (e: any) {
+      mostrarAviso('err', e.message);
+    } finally {
+      setGuardandoId(null);
+    }
+  };
+
+  const handleEliminarGrupoBD = async (id: number) => {
+    if (!confirm('¿Eliminar este grupo de trabajo colaborativo?')) return;
+    try {
+      const res = await fetch(`${apiBaseUrl}/grupos-colaborativos/${id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Error al eliminar grupo colaborativo.');
+      mostrarAviso('ok', 'Grupo colaborativo eliminado.');
+      await cargarDatos();
+      onDataChange?.();
+    } catch (e: any) {
+      mostrarAviso('err', e.message);
+    }
+  };
+
   // Orden escolar chileno (Pre-Kínder -> Kínder -> 1° Básico..8° Básico -> 1° Medio..4° Medio)
   const getOrdenEscolar = (nombreCurso?: string): number => {
     const n = (nombreCurso || '').toLowerCase();
@@ -460,12 +503,12 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
     .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 space-y-4">
+    <div className="w-full max-w-[98%] mx-auto px-4 sm:px-6 py-4 space-y-4">
       {/* Cabecera del Editor */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
           <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
-            <span>🗄️ Editor Rápido de Base de Datos (Tipo Planilla)</span>
+            <span>Editor Rápido de Base de Datos (Tipo Planilla)</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Edita directamente cualquier fila (Pre-Kínder a 4° Medio, Profesores y las 3 Bandas Electivas de 6 bloques) y guarda con un clic.
@@ -478,14 +521,14 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
             disabled={cargando}
             className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition"
           >
-            🔄 Recargar Tablas
+            Recargar Tablas
           </button>
           {onGenerarHorario && (
             <button
               onClick={onGenerarHorario}
               className="px-4 py-2 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition"
             >
-              ⚡ Recalcular Horario Ahora
+              Recalcular Horario Ahora
             </button>
           )}
         </div>
@@ -496,11 +539,12 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1.5">
             {[
-              { id: 'cargas', label: `📚 Cargas Académicas (${cargas.length})` },
-              { id: 'electivos', label: `🎓 3 Bandas Electivas 3°/4° (${bandas.length})` },
-              { id: 'profesores', label: `👩‍🏫 Profesores (${profesores.length})` },
-              { id: 'cursos', label: `🏫 Cursos (${cursos.length})` },
-              { id: 'materias', label: `📖 Materias (${materias.length})` },
+              { id: 'cargas', label: `Cargas Académicas (${cargas.length})` },
+              { id: 'electivos', label: `3 Bandas Electivas 3°/4° (${bandas.length})` },
+              { id: 'colaborativos', label: `Colaborativos Dec. 170 (${grupos.length})` },
+              { id: 'profesores', label: `Profesores (${profesores.length})` },
+              { id: 'cursos', label: `Cursos (${cursos.length})` },
+              { id: 'materias', label: `Materias (${materias.length})` },
             ].map((t) => (
               <button
                 key={t.id}
@@ -519,7 +563,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
           <div className="flex items-center gap-2">
             <input
               type="text"
-              placeholder="🔍 Buscar texto rápido..."
+              placeholder="Buscar texto rápido..."
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
               className="text-xs border border-slate-300 rounded-xl px-3 py-1.5 w-60 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -560,7 +604,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
               onChange={(e) => setFiltroCursoId(e.target.value)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 bg-slate-50 text-slate-800 font-medium"
             >
-              <option value="">🏫 Todos los cursos</option>
+              <option value="">Todos los cursos</option>
               {[...cursos]
                 .sort((a, b) => getOrdenEscolar(a.nombre) - getOrdenEscolar(b.nombre))
                 .map((c) => (
@@ -575,7 +619,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
               onChange={(e) => setFiltroProfId(e.target.value)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 bg-slate-50 text-slate-800 font-medium max-w-56"
             >
-              <option value="">👩‍🏫 Todos los docentes</option>
+              <option value="">Todos los docentes</option>
               {[...profesores]
                 .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
                 .map((p) => (
@@ -590,9 +634,9 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
               onChange={(e) => setFiltroPieCarga(e.target.value as any)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 bg-slate-50 text-slate-800 font-medium"
             >
-              <option value="TODOS">🤝 Todas (Con y Sin PIE)</option>
-              <option value="CON_PIE">⭐ Solo con apoyo PIE</option>
-              <option value="SIN_PIE">👤 Solo aula regular (Sin PIE)</option>
+              <option value="TODOS">Todas (Con y Sin PIE)</option>
+              <option value="CON_PIE">Solo con apoyo PIE</option>
+              <option value="SIN_PIE">Solo aula regular (Sin PIE)</option>
             </select>
 
             <div className="flex items-center gap-1.5 ml-auto">
@@ -621,9 +665,9 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
               onChange={(e) => setFiltroTipoProf(e.target.value as any)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 bg-slate-50 text-slate-800 font-medium"
             >
-              <option value="TODOS">👥 Todos los tipos ({profesores.length})</option>
-              <option value="Regular">👤 Solo Docentes Regulares</option>
-              <option value="PIE">⭐ Solo Educadoras PIE</option>
+              <option value="TODOS">Todos los tipos ({profesores.length})</option>
+              <option value="Regular">Solo Docentes Regulares</option>
+              <option value="PIE">Solo Educadoras PIE</option>
             </select>
 
             <select
@@ -631,10 +675,10 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
               onChange={(e) => setFiltroEstadoProf(e.target.value as any)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 bg-slate-50 text-slate-800 font-medium"
             >
-              <option value="TODOS">📊 Todos los estados de contrato</option>
-              <option value="EQUILIBRADO">✓ Equilibrados (Asignadas = Contrato)</option>
-              <option value="POR_ASIGNAR">⚠️ Con horas libres por asignar</option>
-              <option value="SOBREASIGNADO">🚨 Sobreasignados</option>
+              <option value="TODOS">Todos los estados de contrato</option>
+              <option value="EQUILIBRADO">Equilibrados (Asignadas = Contrato)</option>
+              <option value="POR_ASIGNAR">Con horas libres por asignar</option>
+              <option value="SOBREASIGNADO">Sobreasignados</option>
             </select>
 
             <div className="flex items-center gap-1.5 ml-auto">
@@ -663,10 +707,10 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
               onChange={(e) => setFiltroNivelCurso(e.target.value)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 bg-slate-50 text-slate-800 font-medium"
             >
-              <option value="TODOS">🏫 Todos los niveles</option>
-              <option value="Parvularia">🧸 Parvularia (Pre-Kínder / Kínder)</option>
-              <option value="Basica">🎒 Educación Básica (1° a 8° Básico)</option>
-              <option value="Media">🎓 Educación Media (1° a 4° Medio)</option>
+              <option value="TODOS">Todos los niveles</option>
+              <option value="Parvularia">Parvularia (Pre-Kínder / Kínder)</option>
+              <option value="Basica">Educación Básica (1° a 8° Básico)</option>
+              <option value="Media">Educación Media (1° a 4° Medio)</option>
             </select>
 
             <div className="flex items-center gap-1.5 ml-auto">
@@ -692,7 +736,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
               onChange={(e) => setFiltroAreaMateria(e.target.value)}
               className="border border-slate-300 rounded-xl px-2.5 py-1.5 bg-slate-50 text-slate-800 font-medium"
             >
-              <option value="TODAS">📖 Todas las áreas</option>
+              <option value="TODAS">Todas las áreas</option>
               <option value="General">General</option>
               <option value="Científica">Científica</option>
               <option value="Humanista">Humanista</option>
@@ -730,7 +774,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                 const sumaBlq = cargasFiltradas.reduce((acc, item) => acc + (item.bloques_totales || 0), 0);
                 return (
                   <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
-                    ⏱️ Total listado: {sumaBlq} bloques ({formatearBloquesACronologico(sumaBlq)})
+                    Total listado: {sumaBlq} bloques ({formatearBloquesACronologico(sumaBlq)})
                   </span>
                 );
               })()}
@@ -922,13 +966,13 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                         disabled={guardandoId === `carga-${c.id}`}
                         className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px] transition"
                       >
-                        {guardandoId === `carga-${c.id}` ? '...' : '💾 Guardar'}
+                        {guardandoId === `carga-${c.id}` ? '...' : 'Guardar'}
                       </button>
                       <button
                         onClick={() => handleEliminarCarga(c.id)}
                         className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg font-bold text-[11px] transition"
                       >
-                        🗑️
+                        Eliminar
                       </button>
                     </td>
                   </tr>
@@ -946,7 +990,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
         <div className="space-y-4">
           <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 text-xs text-indigo-900">
             <p className="font-bold">
-              📌 Regla de Plan Diferenciado: 3° Medio y 4° Medio comparten las 3 Bandas de Electivos (6 bloques semanales cada una = 18 bloques en total).
+              Regla de Plan Diferenciado: 3° Medio y 4° Medio comparten las 3 Bandas de Electivos (6 bloques semanales cada una = 18 bloques en total).
             </p>
             <p className="mt-1 text-indigo-700">
               Cada estudiante elige 1 asignatura en la Banda 1, 1 en la Banda 2 y 1 en la Banda 3. Puedes editar los bloques semanales, horarios preferidos y las asignaturas/profesores de cada banda aquí mismo.
@@ -1135,7 +1179,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                   disabled={guardandoId === `banda-${b.id}`}
                   className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl transition shadow-xs"
                 >
-                  {guardandoId === `banda-${b.id}` ? 'Guardando...' : '💾 Guardar Cambios de Banda'}
+                  {guardandoId === `banda-${b.id}` ? 'Guardando...' : 'Guardar Cambios de Banda'}
                 </button>
               </div>
             ))}
@@ -1158,7 +1202,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                 className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition"
                 title="Rellena automáticamente las horas/minutos faltantes de todos los profesores con Trabajo Pedagógico y Recreo"
               >
-                ✨ Auto-rellenar Horas Faltantes (Todos)
+                Auto-rellenar Horas Faltantes (Todos)
               </button>
               <button
                 onClick={handleCrearProfesorRapido}
@@ -1416,20 +1460,20 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                           className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg font-bold text-[10px]"
                           title="Calcular saldo restante y colocarlo en Trabajo Pedagógico"
                         >
-                          ✨ Rellenar
+                          Rellenar
                         </button>
                         <button
                           onClick={() => handleGuardarProfesor(p)}
                           disabled={guardandoId === `prof-${p.id}`}
                           className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px]"
                         >
-                          💾 Guardar
+                          Guardar
                         </button>
                         <button
                           onClick={() => handleEliminarProfesor(p.id)}
                           className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg font-bold text-[11px]"
                         >
-                          🗑️
+                          Eliminar
                         </button>
                       </td>
                     </tr>
@@ -1516,7 +1560,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                         onClick={() => handleGuardarCurso(c)}
                         className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px]"
                       >
-                        💾 Guardar
+                        Guardar
                       </button>
                     </td>
                   </tr>
@@ -1582,11 +1626,150 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                         onClick={() => handleGuardarMateria(m)}
                         className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px]"
                       >
-                        💾 Guardar
+                        Guardar
                       </button>
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          TABLA 6: EQUIPOS COLABORATIVOS (DECRETO 170)
+         ===================================================================== */}
+      {tabla === 'colaborativos' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-xs font-bold text-slate-800 block">
+                Equipos de Trabajo Colaborativo ({grupos.length} equipos registrados)
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Edita en línea el nombre del equipo, bloques semanales, sala de reunión y la nómina de docentes integrantes.
+              </span>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-100 text-slate-600 uppercase text-[10px]">
+                <tr>
+                  <th className="p-2.5 border-b w-12 text-center">ID</th>
+                  <th className="p-2.5 border-b w-72">Nombre del Equipo</th>
+                  <th className="p-2.5 border-b w-24 text-center">Bloques</th>
+                  <th className="p-2.5 border-b w-56">Espacio / Sala</th>
+                  <th className="p-2.5 border-b">Docentes Miembros ({profesores.length} disponibles)</th>
+                  <th className="p-2.5 border-b text-right w-36">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {grupos
+                  .filter(
+                    (g) =>
+                      !busqueda.trim() ||
+                      g.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
+                      (g.sala && g.sala.toLowerCase().includes(busqueda.toLowerCase())) ||
+                      g.profesores?.some((p) => p.nombre.toLowerCase().includes(busqueda.toLowerCase()))
+                  )
+                  .map((g) => (
+                    <tr key={g.id} className="hover:bg-slate-50/70 align-top">
+                      <td className="p-2.5 font-mono text-slate-400 text-center">#{g.id}</td>
+                      <td className="p-2.5">
+                        <input
+                          type="text"
+                          value={g.nombre}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setGrupos((prev) =>
+                              prev.map((item) => (item.id === g.id ? { ...item, nombre: val } : item))
+                            );
+                          }}
+                          className="border border-slate-200 rounded-lg px-2.5 py-1.5 w-full font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </td>
+                      <td className="p-2.5 text-center">
+                        <input
+                          type="number"
+                          min={1}
+                          max={6}
+                          value={g.bloques_semanales}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setGrupos((prev) =>
+                              prev.map((item) => (item.id === g.id ? { ...item, bloques_semanales: val } : item))
+                            );
+                          }}
+                          className="border border-slate-200 rounded-lg px-2 py-1.5 w-16 text-center font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </td>
+                      <td className="p-2.5">
+                        <input
+                          type="text"
+                          value={g.sala || ''}
+                          placeholder="Sala de Profesores"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setGrupos((prev) =>
+                              prev.map((item) => (item.id === g.id ? { ...item, sala: val } : item))
+                            );
+                          }}
+                          className="border border-slate-200 rounded-lg px-2.5 py-1.5 w-full text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </td>
+                      <td className="p-2.5">
+                        <div className="max-h-36 overflow-y-auto p-2 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
+                          {profesores.map((p) => {
+                            const pertenece = g.profesores?.some((pr) => pr.id === p.id);
+                            return (
+                              <label key={p.id} className="flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer hover:text-slate-900">
+                                <input
+                                  type="checkbox"
+                                  checked={pertenece}
+                                  onChange={(e) => {
+                                    setGrupos((prev) =>
+                                      prev.map((item) => {
+                                        if (item.id !== g.id) return item;
+                                        const actual = item.profesores || [];
+                                        const nuevos = e.target.checked
+                                          ? [...actual, p]
+                                          : actual.filter((pr) => pr.id !== p.id);
+                                        return { ...item, profesores: nuevos };
+                                      })
+                                    );
+                                  }}
+                                  className="w-3.5 h-3.5 rounded text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span className="truncate">{p.nombre}</span>
+                                <span className={`text-[9px] px-1 py-0.2 rounded ${p.tipo === 'PIE' ? 'bg-purple-100 text-purple-800 font-bold' : 'bg-slate-200 text-slate-600'}`}>
+                                  {p.tipo}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <span className="text-[10px] text-slate-400 mt-1 block">
+                          {g.profesores?.length || 0} docente(s) seleccionados
+                        </span>
+                      </td>
+                      <td className="p-2.5 text-right space-x-1.5">
+                        <button
+                          onClick={() => handleGuardarGrupo(g)}
+                          disabled={guardandoId === `grupo-${g.id}`}
+                          className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg font-semibold text-xs transition cursor-pointer"
+                        >
+                          {guardandoId === `grupo-${g.id}` ? '...' : 'Guardar'}
+                        </button>
+                        <button
+                          onClick={() => handleEliminarGrupoBD(g.id)}
+                          className="px-2.5 py-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg text-xs font-medium border border-slate-200 transition cursor-pointer"
+                        >
+                          Eliminar
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>

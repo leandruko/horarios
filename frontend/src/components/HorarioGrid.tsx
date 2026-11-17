@@ -9,6 +9,7 @@ import {
   formatearMinutos,
 } from '../types/horario';
 import ModalPerfilesHorario from './ModalPerfilesHorario';
+import { ModalClonarReemplazo } from './ModalClonarReemplazo';
 
 interface HorarioGridProps {
   data: GenerarHorarioResponse | null;
@@ -18,6 +19,7 @@ interface HorarioGridProps {
   onSeedDemo?: () => void;
   apiBaseUrl?: string;
   onVerAuditoriaVentanas?: () => void;
+  onVerRecomendaciones?: () => void;
   onRecargar?: () => void | Promise<void>;
 }
 
@@ -37,13 +39,19 @@ const BLOQUES_DIURNOS = [
 ];
 
 export const BLOQUE_CONSEJO_PROFESORES = 'Consejo de Profesores (16:30 - 18:30)';
+export const BLOQUE_CONSEJO_PARVULARIA = 'Consejo Técnico Parvularia (15:55 - 17:00)';
 
 const BLOQUES_EPJA = [
   'Bloque 11 EPJA (18:00 - 19:00)',
   'Bloque 12 EPJA (19:15 - 20:15)',
 ];
 
-const BLOQUES_ORDENADOS = [...BLOQUES_DIURNOS, BLOQUE_CONSEJO_PROFESORES, ...BLOQUES_EPJA];
+const BLOQUES_ORDENADOS = [
+  ...BLOQUES_DIURNOS,
+  BLOQUE_CONSEJO_PARVULARIA,
+  BLOQUE_CONSEJO_PROFESORES,
+  ...BLOQUES_EPJA,
+];
 
 export const HorarioGrid: React.FC<HorarioGridProps> = ({
   data,
@@ -53,6 +61,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   onSeedDemo,
   apiBaseUrl = '/api-backend',
   onVerAuditoriaVentanas,
+  onVerRecomendaciones,
   onRecargar,
 }) => {
   // Filtros
@@ -73,6 +82,248 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   const [incluirDesgloseProf, setIncluirDesgloseProf] = useState<boolean>(true);
   const [profesoresCompletos, setProfesoresCompletos] = useState<Profesor[]>([]);
   const [descargandoExcel, setDescargandoExcel] = useState<boolean>(false);
+
+  // Estados para Reemplazos y Licencias Médicas
+  const [mostrarModalReemplazo, setMostrarModalReemplazo] = useState<boolean>(false);
+  const [profesorReemplazoId, setProfesorReemplazoId] = useState<number | null>(null);
+
+  // Estados para Asignación Manual de Bloques
+  const [modalAsignar, setModalAsignar] = useState<{
+    isOpen: boolean;
+    dia: string;
+    bloque: string;
+  }>({
+    isOpen: false,
+    dia: 'Lunes',
+    bloque: '',
+  });
+
+  const [formAsignar, setFormAsignar] = useState<{
+    profesor_id: number;
+    curso_id: number | null;
+    tipo_actividad: string;
+    titulo: string;
+    sala: string;
+  }>({
+    profesor_id: 0,
+    curso_id: null,
+    tipo_actividad: 'TRABAJO_PEDAGOGICO',
+    titulo: 'Trabajo Pedagógico',
+    sala: 'Sala de Profesores',
+  });
+
+  const [guardandoBloqueManual, setGuardandoBloqueManual] = useState<boolean>(false);
+
+  // Estados para Mover / Intercambiar Bloques de Horario
+  const [modalMover, setModalMover] = useState<{
+    isOpen: boolean;
+    item: HorarioItemDetallado | null;
+    nuevoDia: string;
+    nuevoBloque: string;
+  }>({
+    isOpen: false,
+    item: null,
+    nuevoDia: 'Lunes',
+    nuevoBloque: '',
+  });
+  const [ejecutandoMovimiento, setEjecutandoMovimiento] = useState<boolean>(false);
+
+  const handleAbrirModalAsignar = (dia: string, bloque: string) => {
+    // Buscar docentes ocupados en este bloque para priorizar un docente libre
+    const ocupadosEnSlot = new Set<number>();
+    if (data?.horarios) {
+      for (const h of data.horarios) {
+        if (h.dia === dia && h.bloque === bloque) {
+          if (h.profesor_regular_id) ocupadosEnSlot.add(h.profesor_regular_id);
+          if (h.profesor_pie_id) ocupadosEnSlot.add(h.profesor_pie_id);
+        }
+      }
+    }
+
+    const candidatos = profesoresCompletos.length > 0 ? profesoresCompletos : profesoresDisponibles;
+    let profIdDefecto = 0;
+    if (profesorFiltro !== 'todos') {
+      profIdDefecto = Number(profesorFiltro);
+    } else {
+      const primerLibre = candidatos.find((p) => !ocupadosEnSlot.has(p.id));
+      profIdDefecto = primerLibre ? primerLibre.id : (candidatos[0]?.id || 0);
+    }
+
+    const cursoIdDefecto =
+      cursoFiltro !== 'todos' && cursoFiltro !== 'no_lectivas'
+        ? Number(cursoFiltro)
+        : null;
+
+    setModalAsignar({
+      isOpen: true,
+      dia,
+      bloque,
+    });
+
+    setFormAsignar({
+      profesor_id: profIdDefecto,
+      curso_id: cursoIdDefecto,
+      tipo_actividad: 'TRABAJO_PEDAGOGICO',
+      titulo: 'Trabajo Pedagógico',
+      sala: cursoIdDefecto
+        ? (cursosDisponibles.find((c) => c.id === cursoIdDefecto)?.nombre || 'Sala de Clases')
+        : 'Sala de Profesores',
+    });
+  };
+
+  const handleGuardarBloqueManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formAsignar.profesor_id) {
+      toast.error('Selecciona un docente para asignar el bloque.');
+      return;
+    }
+
+    // Validación preventiva en cliente contra topes de horario
+    const topeDocente = docentesOcupadosEnBloque.get(formAsignar.profesor_id);
+    if (topeDocente) {
+      toast.error(`Tope detectado: El docente ya tiene una clase en este bloque (${topeDocente}). No se puede duplicar.`);
+      return;
+    }
+
+    if (formAsignar.curso_id) {
+      const topeCurso = cursosOcupadosEnBloque.get(formAsignar.curso_id);
+      if (topeCurso) {
+        toast.error(`Tope detectado: El curso ya tiene asignada la clase (${topeCurso}) en este bloque.`);
+        return;
+      }
+    }
+
+    const toastId = toast.loading('Guardando bloque en la grilla...');
+    try {
+      setGuardandoBloqueManual(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/asignar-bloque`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dia: modalAsignar.dia,
+          bloque: modalAsignar.bloque,
+          profesor_id: formAsignar.profesor_id,
+          curso_id: formAsignar.curso_id || null,
+          tipo_actividad: formAsignar.tipo_actividad,
+          titulo: formAsignar.titulo.trim() || 'Actividad Asignada',
+          sala: formAsignar.sala.trim() || 'Sala de Profesores',
+        }),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Error al asignar el bloque manual.');
+      }
+
+      toast.success('¡Bloque asignado exitosamente al horario!', { id: toastId });
+      setModalAsignar({ isOpen: false, dia: 'Lunes', bloque: '' });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error de conexión', { id: toastId });
+    } finally {
+      setGuardandoBloqueManual(false);
+    }
+  };
+
+  const handleEliminarBloque = async (horarioId: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm('¿Seguro que deseas eliminar este bloque asignado?')) return;
+    const toastId = toast.loading('Eliminando bloque...');
+    try {
+      const res = await fetch(`${apiBaseUrl}/horarios/${horarioId}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Error al eliminar el bloque.');
+      }
+      toast.success('Bloque eliminado del horario', { id: toastId });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al eliminar bloque', { id: toastId });
+    }
+  };
+
+  const handleAbrirModalMover = (item: HorarioItemDetallado) => {
+    setModalMover({
+      isOpen: true,
+      item,
+      nuevoDia: item.dia,
+      nuevoBloque: item.bloque,
+    });
+  };
+
+  const handleEjecutarMoverBloque = async () => {
+    if (!modalMover.item) return;
+    const toastId = toast.loading('Reubicando bloque en el horario...');
+    try {
+      setEjecutandoMovimiento(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/mover-bloque`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          horario_id: modalMover.item.id,
+          nuevo_dia: modalMover.nuevoDia,
+          nuevo_bloque: modalMover.nuevoBloque,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Error al reubicar bloque.');
+      }
+      const dataRes = await res.json();
+      toast.success(dataRes.message || 'Bloque reubicado exitosamente', { id: toastId, duration: 4500 });
+      setModalMover({ isOpen: false, item: null, nuevoDia: 'Lunes', nuevoBloque: '' });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al mover bloque', { id: toastId });
+    } finally {
+      setEjecutandoMovimiento(false);
+    }
+  };
+
+  const handleEjecutarIntercambio = async (itemDestinoId: number) => {
+    if (!modalMover.item) return;
+    const toastId = toast.loading('Intercambiando bloques en el horario...');
+    try {
+      setEjecutandoMovimiento(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/intercambiar-bloques`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          horario_id_1: modalMover.item.id,
+          horario_id_2: itemDestinoId,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Error al intercambiar bloques.');
+      }
+      const dataRes = await res.json();
+      toast.success(dataRes.message || 'Bloques intercambiados correctamente', { id: toastId, duration: 4500 });
+      setModalMover({ isOpen: false, item: null, nuevoDia: 'Lunes', nuevoBloque: '' });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al intercambiar bloques', { id: toastId });
+    } finally {
+      setEjecutandoMovimiento(false);
+    }
+  };
+
+  const handleConsolidarDiasLibres = async () => {
+    const toastId = toast.loading('Consolidando horas no lectivas para liberar días a los docentes...');
+    try {
+      const res = await fetch(`${apiBaseUrl}/solver/consolidar-dias-libres-todos`, {
+        method: 'POST',
+      });
+      if (!res.ok) throw new Error('Error al consolidar días libres.');
+      const jsonRes = await res.json();
+      toast.success(jsonRes.message || 'Días libres consolidados exitosamente', { id: toastId, duration: 5500 });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al consolidar', { id: toastId });
+    }
+  };
 
   const handleDescargarExcel = async () => {
     const toastId = toast.loading('Generando libro Excel institucional con todas las pestañas...');
@@ -155,6 +406,128 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     };
   }, [data]);
 
+  // Mapa de docentes ocupados en el bloque que se está editando/asignando (Detección de topes en tiempo real)
+  const docentesOcupadosEnBloque = useMemo(() => {
+    if (!modalAsignar.isOpen || !data?.horarios) return new Map<number, string>();
+    const map = new Map<number, string>();
+    for (const h of data.horarios) {
+      if (h.dia === modalAsignar.dia && h.bloque === modalAsignar.bloque) {
+        const cur = h.curso_nombre || 'Actividad';
+        const asig = h.asignatura || h.titulo || 'Clase';
+        const desc = `${cur}: ${asig}`;
+        if (h.profesor_regular_id) map.set(h.profesor_regular_id, desc);
+        if (h.profesor_pie_id) map.set(h.profesor_pie_id, `${desc} [PIE]`);
+      }
+    }
+    return map;
+  }, [modalAsignar.isOpen, modalAsignar.dia, modalAsignar.bloque, data?.horarios]);
+
+  // Mapa de cursos ocupados en el bloque que se está editando/asignando (incluye electivos simultáneos)
+  const cursosOcupadosEnBloque = useMemo(() => {
+    if (!modalAsignar.isOpen || !data?.horarios) return new Map<number, string>();
+    const map = new Map<number, string>();
+    for (const h of data.horarios) {
+      if (h.dia === modalAsignar.dia && h.bloque === modalAsignar.bloque) {
+        const asig = h.asignatura || h.titulo || 'Clase';
+        const prof = h.profesor_regular_nombre || 'Docente';
+        if (h.curso_id) {
+          map.set(h.curso_id, `${asig} (${prof})`);
+        }
+        if (h.cursos_ids && Array.isArray(h.cursos_ids)) {
+          for (const cId of h.cursos_ids) {
+            map.set(cId, `Electivos Simultáneos: ${asig}`);
+          }
+        }
+      }
+    }
+    return map;
+  }, [modalAsignar.isOpen, modalAsignar.dia, modalAsignar.bloque, data?.horarios]);
+
+  // Diagnóstico en tiempo real para Mover / Intercambiar Bloques
+  const diagnosticoDestino = useMemo(() => {
+    if (!modalMover.isOpen || !modalMover.item || !data?.horarios) return null;
+    const { item, nuevoDia, nuevoBloque } = modalMover;
+    const mismoBloque = item.dia === nuevoDia && item.bloque === nuevoBloque;
+    const profId = item.profesor_regular_id || item.profesor_pie_id;
+
+    // Buscar si el mismo profesor ya tiene algo en nuevoDia + nuevoBloque
+    const itemEnDestinoMismoProf = data.horarios.find(
+      (h) =>
+        (h.profesor_regular_id === profId || h.profesor_pie_id === profId) &&
+        h.dia === nuevoDia &&
+        h.bloque === nuevoBloque &&
+        h.id !== item.id
+    );
+
+    // Validar topes de curso en destino y en intercambio
+    let detalleTopeCurso: string | null = null;
+    const cursoIdActual = item.curso_id;
+    if (cursoIdActual) {
+      const conflictoCursoDestino = data.horarios.find((h) => {
+        if (h.id === item.id) return false;
+        // Si estamos intercambiando con este bloque, este bloque saldrá de ahí
+        if (itemEnDestinoMismoProf && h.id === itemEnDestinoMismoProf.id) return false;
+        if (h.dia !== nuevoDia || h.bloque !== nuevoBloque) return false;
+        // A) Mismo curso regular
+        if (h.curso_id === cursoIdActual) return true;
+        // B) El curso está en los electivos simultáneos de ese bloque
+        if (h.cursos_ids && Array.isArray(h.cursos_ids) && h.cursos_ids.includes(cursoIdActual)) return true;
+        return false;
+      });
+      if (conflictoCursoDestino) {
+        if (conflictoCursoDestino.banda_electiva_id || (conflictoCursoDestino.cursos_ids && conflictoCursoDestino.cursos_ids.includes(cursoIdActual))) {
+          detalleTopeCurso = `El curso ${item.curso_nombre || '4° Medio'} está asignado a los Electivos Simultáneos (${conflictoCursoDestino.asignatura || conflictoCursoDestino.titulo}) en este bloque. Los alumnos están divididos en sus asignaturas electivas y no pueden tener otra clase.`;
+        } else {
+          detalleTopeCurso = `El curso ${item.curso_nombre} ya tiene clase de ${conflictoCursoDestino.asignatura || conflictoCursoDestino.titulo} en este bloque.`;
+        }
+      }
+    }
+
+    // Si es intercambio, validar que el curso del segundo bloque no choque en la posición de origen
+    const cId2 = itemEnDestinoMismoProf?.curso_id;
+    if (cId2) {
+      const conflictoCursoOrigen = data.horarios.find((h) => {
+        if (h.id === item.id || h.id === itemEnDestinoMismoProf?.id) return false;
+        if (h.dia !== item.dia || h.bloque !== item.bloque) return false;
+        if (h.curso_id === cId2) return true;
+        if (h.cursos_ids && Array.isArray(h.cursos_ids) && h.cursos_ids.includes(cId2)) return true;
+        return false;
+      });
+      if (conflictoCursoOrigen) {
+        detalleTopeCurso = `Al intercambiar, el curso ${itemEnDestinoMismoProf?.curso_nombre} colisiona en ${item.dia} ${item.bloque} con ${conflictoCursoOrigen.asignatura || conflictoCursoOrigen.titulo}.`;
+      }
+    }
+
+    // Verificar si al mover este bloque fuera de item.dia, el docente queda con 0 bloques en item.dia
+    const bloquesProfesorEnDiaOrigen = data.horarios.filter(
+      (h) =>
+        (h.profesor_regular_id === profId || h.profesor_pie_id === profId) &&
+        h.dia === item.dia
+    );
+    const dejaDiaOrigenLibre = bloquesProfesorEnDiaOrigen.length === 1 && nuevoDia !== item.dia;
+
+    return {
+      mismoBloque,
+      itemEnDestinoMismoProf,
+      detalleTopeCurso,
+      dejaDiaOrigenLibre,
+      esIntercambioPosible: Boolean(itemEnDestinoMismoProf) && !detalleTopeCurso,
+      hayTopeCurso: Boolean(detalleTopeCurso),
+    };
+  }, [modalMover, data?.horarios]);
+
+  // Lista consolidada de docentes para selector de asignación
+  const listaProfesoresParaAsignar = useMemo(() => {
+    if (profesoresCompletos && profesoresCompletos.length > 0) {
+      return profesoresCompletos.map((p) => ({
+        id: p.id,
+        nombre: p.nombre,
+        esPie: p.tipo === 'PIE',
+      }));
+    }
+    return profesoresDisponibles;
+  }, [profesoresCompletos, profesoresDisponibles]);
+
   // Bloques visibles: NUNCA incluye Consejo de Profesores en la vista de alumnos (cursos)
   const bloquesVisibles = useMemo(() => {
     // Si se está filtrando por un Curso de Alumnos específico:
@@ -170,7 +543,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     }
 
     if (jornadaFiltro === 'manana') return BLOQUES_DIURNOS.slice(0, 6);
-    if (jornadaFiltro === 'tarde') return [...BLOQUES_DIURNOS.slice(6, 10), BLOQUE_CONSEJO_PROFESORES];
+    if (jornadaFiltro === 'tarde') return [...BLOQUES_DIURNOS.slice(6, 10), BLOQUE_CONSEJO_PARVULARIA, BLOQUE_CONSEJO_PROFESORES];
     if (jornadaFiltro === 'epja') return BLOQUES_EPJA;
     return BLOQUES_ORDENADOS;
   }, [jornadaFiltro, cursoFiltro, cursosDisponibles]);
@@ -481,11 +854,11 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 <body>
   <div class="no-print">
     <div>
-      <strong>🖨️ Vista Previa de Impresión</strong> — ${tituloDoc} (${paginasHtml.length} hoja${paginasHtml.length > 1 ? 's' : ''})
+      <strong>Vista Previa de Impresión</strong> — ${tituloDoc} (${paginasHtml.length} hoja${paginasHtml.length > 1 ? 's' : ''})
     </div>
     <div>
-      <button class="btn-print" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
-      <button class="btn-close" onclick="window.close()">✖ Cerrar</button>
+      <button class="btn-print" onclick="window.print()">Imprimir / Guardar PDF</button>
+      <button class="btn-close" onclick="window.close()">Cerrar</button>
     </div>
   </div>
   ${paginasHtml.join('\n')}
@@ -533,10 +906,10 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       } else if (niv === 'Parvularia') {
         if (nom.toLowerCase().includes('pre')) {
           bloquesCurso = BLOQUES_DIURNOS.slice(6, 10);
-          infoSalida = 'Jornada Tarde: 13:55 - 16:55';
+          infoSalida = 'Jornada Tarde: 12:55 - 15:55 (Salida Oficial 15:55)';
         } else {
           bloquesCurso = BLOQUES_DIURNOS.slice(0, 6);
-          infoSalida = 'Jornada Mañana: 08:00 - 13:10';
+          infoSalida = 'Jornada Mañana: 08:00 - 12:55 (Salida Oficial 12:55)';
         }
       } else if (niv === 'Basica') {
         if (nom.startsWith('1°') || nom.startsWith('2°')) {
@@ -555,11 +928,11 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
           let separadorSuperior = '';
           if (bloque.startsWith('Bloque 3')) {
-            separadorSuperior = `<tr class="recreo-row"><td>09:30 - 09:50</td><td colspan="5">🔔 PRIMER RECREO (20 MINUTOS)</td></tr>`;
+            separadorSuperior = `<tr class="recreo-row"><td>09:30 - 09:50</td><td colspan="5">PRIMER RECREO (20 MINUTOS)</td></tr>`;
           } else if (bloque.startsWith('Bloque 5')) {
-            separadorSuperior = `<tr class="recreo-row"><td>11:20 - 11:40</td><td colspan="5">🔔 SEGUNDO RECREO (20 MINUTOS)</td></tr>`;
+            separadorSuperior = `<tr class="recreo-row"><td>11:20 - 11:40</td><td colspan="5">SEGUNDO RECREO (20 MINUTOS)</td></tr>`;
           } else if (bloque.startsWith('Bloque 7') && !nom.toLowerCase().includes('pre')) {
-            separadorSuperior = `<tr class="almuerzo-row"><td>13:10 - 13:55</td><td colspan="5">🍱 ALMUERZO INSTITUCIONAL (45 MINUTOS)</td></tr>`;
+            separadorSuperior = `<tr class="almuerzo-row"><td>13:10 - 13:55</td><td colspan="5">ALMUERZO INSTITUCIONAL (45 MINUTOS)</td></tr>`;
           }
 
           const celdasDias = DIAS_SEMANA.map((dia) => {
@@ -579,9 +952,10 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                 (a) => `
               <div class="celda-item tipo-${a.tipo_actividad}">
                 <div class="asig-title">${a.asignatura || a.titulo}</div>
-                <div class="asig-sub">👤 ${a.profesor_regular_nombre || ''}</div>
+                <div class="asig-sub">Docente: ${a.profesor_regular_nombre || ''}</div>
+                ${a.sala ? `<div class="asig-sub" style="color:#4338ca; font-weight:700;">Sala: ${a.sala}</div>` : ''}
                 ${a.profesor_pie_nombre
-                    ? `<div class="asig-sub" style="color:#6b21a8; font-weight:700;">🤝 PIE: ${a.profesor_pie_nombre}</div>`
+                    ? `<div class="asig-sub" style="color:#6b21a8; font-weight:700;">PIE: ${a.profesor_pie_nombre}</div>`
                     : ''
                   }
               </div>`
@@ -591,12 +965,12 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             const htmlElectivos =
               electivos.length > 0
                 ? `<div class="celda-item tipo-ELECTIVO">
-                    <div class="asig-title">🎓 Plan Diferenciado (Electivos):</div>
+                    <div class="asig-title">Plan Diferenciado (Electivos):</div>
                     ${electivos
                   .map(
                     (e) =>
                       `<div class="asig-sub">• <strong>${(e.titulo || '').replace('Electivo: ', '')}</strong> (${e.profesor_regular_nombre?.split(' ')[0] || ''
-                      })</div>`
+                      })${e.sala ? ` <span style="color:#4338ca; font-weight:700;">Sala: ${e.sala}</span>` : ''}</div>`
                   )
                   .join('')}
                   </div>`
@@ -606,7 +980,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               .map(
                 (ar) => `
               <div class="celda-item tipo-AULA_RECURSOS">
-                <div class="asig-sub" style="color:#065f46; font-weight:700;">🏫 Apoyo AR: ${ar.profesor_regular_nombre || ar.profesor_pie_nombre || ''
+                <div class="asig-sub" style="color:#065f46; font-weight:700;">Apoyo AR: ${ar.profesor_regular_nombre || ar.profesor_pie_nombre || ''
                   }</div>
               </div>`
               )
@@ -633,7 +1007,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             <div style="display: flex; align-items: center; gap: 12px;">
               <img src="/Logo.png" alt="Logo Colegio" style="height: 48px; width: 48px; object-fit: contain; border-radius: 6px;" onerror="this.src='/logo.jpg'; this.onerror=null;" />
               <div>
-                <h1 class="header-title">🏫 HORARIO DE CLASES — CURSO: ${cursoInfo.nombre.toUpperCase()}</h1>
+                <h1 class="header-title">HORARIO DE CLASES — CURSO: ${cursoInfo.nombre.toUpperCase()}</h1>
                 <div class="header-sub">Colegio A-Lafken • Nivel: ${cursoInfo.nivel} • ${infoSalida}</div>
               </div>
             </div>
@@ -654,7 +1028,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           </table>
           <div class="desglose-wrapper" style="margin-top:14px;">
             <div style="font-size:9.5px; color:#475569;">
-              <strong>Convenciones:</strong> 🤝 Co-Docencia PIE en aula • 🏫 Atención en Aula de Recursos (AR) • 🎓 Electivos simultáneos 3° y 4° Medio.
+              <strong>Convenciones:</strong> Co-Docencia PIE en aula • Atención en Aula de Recursos (AR) • Electivos simultáneos 3° y 4° Medio.
             </div>
             <div class="firma-box" style="height:45px;">
               <div class="firma-line">Profesor(a) Jefe</div>
@@ -692,10 +1066,12 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       // Determinar si el profesor tiene bloques en EPJA, Bloque 10 o Consejo de Profesores
       const tieneEpja = itemsProf.some((h) => h.bloque.includes('EPJA'));
       const tieneBloque10 = itemsProf.some((h) => h.bloque.includes('Bloque 10'));
-      const tieneConsejo = itemsProf.some((h) => h.bloque.includes('Consejo'));
+      const tieneConsejoGeneral = itemsProf.some((h) => h.bloque === BLOQUE_CONSEJO_PROFESORES);
+      const tieneConsejoParvularia = itemsProf.some((h) => h.bloque === BLOQUE_CONSEJO_PARVULARIA);
       const bloquesProf = [
         ...BLOQUES_DIURNOS.slice(0, tieneBloque10 ? 10 : 9),
-        ...(tieneConsejo ? [BLOQUE_CONSEJO_PROFESORES] : []),
+        ...(tieneConsejoParvularia ? [BLOQUE_CONSEJO_PARVULARIA] : []),
+        ...(tieneConsejoGeneral ? [BLOQUE_CONSEJO_PROFESORES] : []),
         ...(tieneEpja ? BLOQUES_EPJA : []),
       ];
 
@@ -706,15 +1082,17 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
           let separadorSuperior = '';
           if (bloque.startsWith('Bloque 3')) {
-            separadorSuperior = `<tr class="recreo-row"><td>09:30 - 09:50</td><td colspan="5">🔔 PRIMER RECREO (20 MINUTOS)</td></tr>`;
+            separadorSuperior = `<tr class="recreo-row"><td>09:30 - 09:50</td><td colspan="5">PRIMER RECREO (20 MINUTOS)</td></tr>`;
           } else if (bloque.startsWith('Bloque 5')) {
-            separadorSuperior = `<tr class="recreo-row"><td>11:20 - 11:40</td><td colspan="5">🔔 SEGUNDO RECREO (20 MINUTOS)</td></tr>`;
+            separadorSuperior = `<tr class="recreo-row"><td>11:20 - 11:40</td><td colspan="5">SEGUNDO RECREO (20 MINUTOS)</td></tr>`;
           } else if (bloque.startsWith('Bloque 7')) {
-            separadorSuperior = `<tr class="almuerzo-row"><td>13:10 - 13:55</td><td colspan="5">🍱 ALMUERZO INSTITUCIONAL (45 MINUTOS)</td></tr>`;
-          } else if (bloque.includes('Consejo')) {
-            separadorSuperior = `<tr class="recreo-row" style="background:#e0e7ff !important; color:#312e81; font-weight:bold;"><td>16:30 - 18:30</td><td colspan="5">🏛️ CONSEJO DE PROFESORES • REUNIÓN GENERAL DOCENTE (MARTES)</td></tr>`;
+            separadorSuperior = `<tr class="almuerzo-row"><td>13:10 - 13:55</td><td colspan="5">ALMUERZO INSTITUCIONAL (45 MINUTOS)</td></tr>`;
+          } else if (bloque === BLOQUE_CONSEJO_PARVULARIA) {
+            separadorSuperior = `<tr class="recreo-row" style="background:#fce7f3 !important; color:#831843; font-weight:bold;"><td>15:55 - 17:00</td><td colspan="5">CONSEJO TÉCNICO PARVULARIA • RÉGIMEN QUINCENAL ALTERNADO (JUEVES)</td></tr>`;
+          } else if (bloque === BLOQUE_CONSEJO_PROFESORES) {
+            separadorSuperior = `<tr class="recreo-row" style="background:#e0e7ff !important; color:#312e81; font-weight:bold;"><td>16:30 - 18:30</td><td colspan="5">CONSEJO DE PROFESORES • REUNIÓN GENERAL DOCENTE (MARTES)</td></tr>`;
           } else if (bloque.includes('Bloque 11 EPJA')) {
-            separadorSuperior = `<tr class="recreo-row" style="background:#1e293b !important; color:#fde68a;"><td>18:00 - 20:15</td><td colspan="5">🌙 JORNADA VESPERTINA — EPJA</td></tr>`;
+            separadorSuperior = `<tr class="recreo-row" style="background:#1e293b !important; color:#fde68a;"><td>18:00 - 20:15</td><td colspan="5">JORNADA VESPERTINA — EPJA</td></tr>`;
           }
 
           const celdasDias = DIAS_SEMANA.map((dia) => {
@@ -744,6 +1122,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                       ${etiquetaCurso ? `<span style="color:#1e40af;">[${etiquetaCurso}]</span> ` : ''}${a.asignatura || a.titulo
                   }
                     </div>
+                    ${a.sala ? `<div class="asig-sub" style="color:#4338ca; font-weight:700;">Sala: ${a.sala}</div>` : ''}
                     ${subInfo ? `<div class="asig-sub">${subInfo}</div>` : ''}
                   </div>`;
               })
@@ -833,7 +1212,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             <div style="display: flex; align-items: center; gap: 12px;">
               <img src="/Logo.png" alt="Logo Colegio" style="height: 48px; width: 48px; object-fit: contain; border-radius: 6px;" onerror="this.src='/logo.jpg'; this.onerror=null;" />
               <div>
-                <h1 class="header-title">👤 HORARIO DOCENTE — ${nombreProf.toUpperCase()}</h1>
+                <h1 class="header-title">HORARIO DOCENTE — ${nombreProf.toUpperCase()}</h1>
                 <div class="header-sub">
                   Colegio A-Lafken • ${esPie ? 'Educador(a) Diferencial PIE' : 'Docente de Aula Regular'} • Jornada: ${profFull?.jornada_laboral || 'COMPLETA'
         }
@@ -879,7 +1258,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       case 'Parvularia':
         return (
           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-pink-100 text-pink-800 border border-pink-200">
-            🧸 Parvularia
+            Parvularia
           </span>
         );
       case 'Media':
@@ -891,7 +1270,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       case 'EPJA':
         return (
           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-            🌙 EPJA
+            EPJA
           </span>
         );
       default:
@@ -903,6 +1282,36 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     }
   };
 
+  // Botones de acción contextual para cada bloque del horario (Mover / Intercambiar o Eliminar)
+  const renderAccionesBloque = (item: HorarioItemDetallado) => {
+    if (item.tipo_actividad === 'CONSEJO_PROFESORES' || item.tipo_actividad === 'CONSEJO_PARVULARIA') {
+      return null;
+    }
+    return (
+      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleAbrirModalMover(item);
+          }}
+          className="text-indigo-700 hover:text-indigo-900 hover:bg-indigo-100 rounded font-bold text-[10px] px-1.5 py-0.5 transition cursor-pointer border border-indigo-200 bg-white/90 shadow-2xs"
+          title="Mover o intercambiar este bloque para consolidar jornada o liberar el día"
+        >
+          ↔ Mover
+        </button>
+        <button
+          type="button"
+          onClick={(e) => handleEliminarBloque(item.id, e)}
+          className="text-slate-400 hover:text-rose-600 font-bold text-xs p-0.5 cursor-pointer ml-0.5"
+          title="Eliminar este bloque del horario"
+        >
+          ✕
+        </button>
+      </div>
+    );
+  };
+
   // Estilo visual según tipo de actividad
   const renderTarjetaActividad = (item: HorarioItemDetallado) => {
     switch (item.tipo_actividad) {
@@ -911,21 +1320,28 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-gradient-to-br from-indigo-50 via-purple-50/70 to-indigo-50 border border-indigo-300 shadow-sm ring-1 ring-indigo-200 hover:shadow-md transition-all"
+            className="group relative rounded-lg p-2.5 bg-indigo-50 border border-indigo-300 shadow-xs hover:border-indigo-400 transition-all"
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-indigo-950 bg-indigo-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
-                <span>🎓</span> Electivo Simultáneo
+                Electivo Simultáneo
               </span>
-              <span className="text-[9px] font-bold text-indigo-700 truncate max-w-[85px]">
-                {item.curso_nombre || '3°/4° Medio'}
-              </span>
+              <div className="flex items-center gap-1">
+                <span className="text-[9px] font-bold text-indigo-700 truncate max-w-[75px]">
+                  {item.curso_nombre || '3°/4° Medio'}
+                </span>
+                {renderAccionesBloque(item)}
+              </div>
             </div>
             <h4 className="text-xs font-bold text-indigo-950 leading-tight">
               {item.titulo?.replace('Electivo: ', '') || item.asignatura}
             </h4>
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-indigo-900 bg-white/95 border border-indigo-200 px-2 py-0.5 rounded-md shadow-2xs">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
             <div className="mt-1.5 pt-1.5 border-t border-indigo-200/70 text-[10px] text-slate-700 flex items-center gap-1 truncate">
-              <span>👤</span>
               <span className="font-semibold truncate">{item.profesor_regular_nombre}</span>
             </div>
           </div>
@@ -936,26 +1352,34 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-gradient-to-br from-purple-50 via-indigo-50/50 to-purple-50 border border-purple-300 shadow-sm ring-1 ring-purple-200 hover:shadow-md transition-all"
+            className="group relative rounded-lg p-2.5 bg-purple-50 border border-purple-300 shadow-xs hover:border-purple-400 transition-all"
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="font-bold text-xs text-purple-950 truncate">
                 {item.curso_nombre}
               </span>
-              {renderBadgeNivel(item.curso_nivel as string)}
+              <div className="flex items-center gap-1">
+                {renderBadgeNivel(item.curso_nivel as string)}
+                {renderAccionesBloque(item)}
+              </div>
             </div>
             <h4 className="text-xs font-bold text-slate-900 leading-tight">
               {item.asignatura}
             </h4>
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-purple-900 bg-white/80 border border-purple-200 px-1.5 py-0.5 rounded">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
             <div className="mt-1.5 pt-1.5 border-t border-purple-200/80 space-y-0.5">
               <span className="inline-flex items-center gap-1 text-[9px] font-bold text-purple-900 bg-purple-200/90 px-1.5 py-0.5 rounded">
-                <span>🤝</span> Co-Docencia PIE
+                Co-Docencia PIE
               </span>
               <div className="text-[10px] text-slate-700 truncate">
-                👤 {item.profesor_regular_nombre}
+                Docente: {item.profesor_regular_nombre}
               </div>
               <div className="text-[10px] font-semibold text-purple-950 truncate">
-                ⭐ {item.profesor_pie_nombre}
+                PIE: {item.profesor_pie_nombre}
               </div>
             </div>
           </div>
@@ -966,19 +1390,27 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-gradient-to-br from-emerald-50 to-teal-50 border border-emerald-300 shadow-sm ring-1 ring-emerald-200 hover:shadow-md transition-all"
+            className="group relative rounded-lg p-2.5 bg-emerald-50 border border-emerald-300 shadow-xs hover:border-emerald-400 transition-all"
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="inline-flex items-center gap-1 text-[9px] font-bold text-emerald-900 bg-emerald-200/80 px-1.5 py-0.5 rounded">
-                <span>🏫</span> Aula Recursos (AR)
+                Aula Recursos (AR)
               </span>
-              <span className="text-[9px] font-semibold text-emerald-800">
-                {item.curso_nombre}
-              </span>
+              <div className="flex items-center gap-1">
+                <span className="text-[9px] font-semibold text-emerald-800">
+                  {item.curso_nombre}
+                </span>
+                {renderAccionesBloque(item)}
+              </div>
             </div>
             <h4 className="text-xs font-semibold text-emerald-950 mt-1">
               {item.titulo}
             </h4>
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-emerald-900 bg-white/80 border border-emerald-200 px-1.5 py-0.5 rounded">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
             <div className="mt-1 text-[10px] text-emerald-800 font-medium truncate">
               Educadora: {item.profesor_regular_nombre || item.profesor_pie_nombre}
             </div>
@@ -990,14 +1422,22 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-sky-100/90 border border-sky-300 shadow-sm ring-1 ring-sky-200 hover:shadow-md transition-all"
+            className="group relative rounded-lg p-2.5 bg-sky-50 border border-sky-300 shadow-xs hover:border-sky-400 transition-all"
           >
-            <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-sky-900 bg-sky-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
-              <span>👥</span> Colaborativo Dec. 170
-            </span>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-sky-900 bg-sky-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                Colaborativo Dec. 170
+              </span>
+              {renderAccionesBloque(item)}
+            </div>
             <h4 className="text-xs font-bold text-sky-950 mt-1">
               {item.titulo?.replace('Colaborativo: ', '') || 'Planificación PIE / Docente'}
             </h4>
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-sky-900 bg-white/95 border border-sky-300 px-2 py-0.5 rounded-md shadow-2xs">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
             <div className="mt-1 text-[10px] text-sky-900 space-y-0.5">
               {item.profesores_nombres && item.profesores_nombres.length > 0 ? (
                 item.profesores_nombres.map((name, i) => (
@@ -1006,7 +1446,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                   </div>
                 ))
               ) : (
-                <div className="truncate font-medium">👤 {item.profesor_regular_nombre}</div>
+                <div className="truncate font-medium">Docente: {item.profesor_regular_nombre}</div>
               )}
             </div>
           </div>
@@ -1017,11 +1457,14 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-amber-100/90 border border-amber-300 shadow-sm ring-1 ring-amber-200"
+            className="group relative rounded-lg p-2.5 bg-amber-50 border border-amber-300 shadow-xs hover:border-amber-400 transition-all"
           >
-            <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-amber-900 bg-amber-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
-              <span>📜</span> Ley 20.903
-            </span>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-amber-900 bg-amber-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                Ley 20.903
+              </span>
+              {renderAccionesBloque(item)}
+            </div>
             <h4 className="text-xs font-bold text-amber-950 mt-1">
               Horas No Lectivas
             </h4>
@@ -1031,16 +1474,19 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           </div>
         );
 
-      // 6. TRABAJO PEDAGÓGICO INSTITUCIONAL (PARVULARIA / RECEPCIÓN)
+      // 6. TRABAJO PEDAGÓGICO INSTITUCIONAL
       case 'TRABAJO_PEDAGOGICO':
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-teal-50 border border-teal-300 shadow-sm ring-1 ring-teal-200"
+            className="group relative rounded-lg p-2.5 bg-teal-50 border border-teal-300 shadow-xs hover:border-teal-400 transition-all"
           >
-            <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-teal-900 bg-teal-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
-              <span>🛠️</span> Trabajo Pedagógico
-            </span>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-teal-900 bg-teal-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                Trabajo Pedagógico
+              </span>
+              {renderAccionesBloque(item)}
+            </div>
             <h4 className="text-xs font-bold text-teal-950 mt-1">
               {item.titulo}
             </h4>
@@ -1056,11 +1502,14 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-slate-100 border border-slate-300 shadow-sm"
+            className="group relative rounded-xl p-2.5 bg-slate-100 border border-slate-300 shadow-sm hover:border-slate-400 transition-all"
           >
-            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-slate-700 bg-slate-200 px-1.5 py-0.5 rounded uppercase">
-              {item.tipo_actividad === 'REUNION_COORDINACION' ? '🏛️ Coordinación' : '👪 Apoderados'}
-            </span>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-bold text-slate-700 bg-slate-200 px-1.5 py-0.5 rounded uppercase">
+                {item.tipo_actividad === 'REUNION_COORDINACION' ? 'Coordinación' : 'Apoderados'}
+              </span>
+              {renderAccionesBloque(item)}
+            </div>
             <h4 className="text-xs font-semibold text-slate-900 mt-1">
               {item.titulo}
             </h4>
@@ -1075,11 +1524,11 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-gradient-to-br from-indigo-100 via-blue-50 to-indigo-100 border-2 border-indigo-500 shadow-sm ring-1 ring-indigo-300"
+            className="rounded-lg p-2.5 bg-slate-900 border border-slate-700 text-white shadow-xs"
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="inline-flex items-center gap-1 text-[9px] font-black text-indigo-950 bg-indigo-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
-                <span>🏛️</span> Consejo Docente
+                Consejo Docente
               </span>
               <span className="text-[9px] font-bold text-indigo-800 bg-white/80 px-1 rounded">
                 Martes
@@ -1089,32 +1538,162 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               Consejo de Profesores
             </h4>
             <div className="text-[10px] text-indigo-700 font-bold mt-1">
-              🕒 16:30 - 18:30 • Inamovible
+              16:30 - 18:30 • Inamovible
             </div>
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-indigo-900 bg-white/90 border border-indigo-300 px-1.5 py-0.5 rounded">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
             <div className="mt-1 text-[10px] text-slate-700 font-semibold truncate border-t border-indigo-200/70 pt-1">
               Planta Docente • {item.profesor_regular_nombre || 'General'}
             </div>
           </div>
         );
 
-      // 8. CLASE REGULAR
+      // 9. CONSEJO TÉCNICO PARVULARIA (JUEVES 15:55 - 17:00 QUINCENAL ALTERNADO)
+      case 'CONSEJO_PARVULARIA':
+        return (
+          <div
+            key={item.id}
+            className="rounded-lg p-2.5 bg-slate-900 border border-slate-700 text-white shadow-xs"
+          >
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-black text-rose-950 bg-rose-200 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                Consejo Parvularia
+              </span>
+              <span className="text-[9px] font-bold text-amber-950 bg-amber-200 px-1.5 py-0.5 rounded">
+                Quincenal Jueves
+              </span>
+            </div>
+            <h4 className="text-xs font-black text-white leading-tight">
+              {item.titulo || 'Consejo Técnico Parvularia'}
+            </h4>
+            <div className="text-[10px] text-rose-300 font-bold mt-1">
+              15:55 - 17:00 • Rotativo cada 15 días
+            </div>
+            {item.profesor_regular_nombre && (
+              <div className="text-[10px] text-slate-300 font-medium mt-0.5 truncate">
+                Educadora: {item.profesor_regular_nombre}
+              </div>
+            )}
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-slate-200 bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
+            <div className="mt-1 text-[9px] text-amber-200/90 font-semibold truncate border-t border-slate-700 pt-1">
+              {item.titulo?.includes('Semana A') ? 'Semana A: Kínder • Romina Lemus' : 'Semana B: Pre-Kínder • Rossie Dunn'}
+            </div>
+          </div>
+        );
+
+      // 10. TURNO DE PATIO
+      case 'TURNO_PATIO':
+        return (
+          <div
+            key={item.id}
+            className="group relative rounded-xl p-2.5 bg-amber-50 hover:bg-amber-100/70 border border-amber-300 shadow-xs transition-all"
+          >
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-amber-900 bg-amber-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                Turno de Patio
+              </span>
+              {renderAccionesBloque(item)}
+            </div>
+            <h4 className="text-xs font-bold text-amber-950 mt-0.5">
+              {item.titulo || 'Cuidado y Vigilancia de Recreo'}
+            </h4>
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-amber-900 bg-white/90 border border-amber-200 px-1.5 py-0.5 rounded">
+                <span>Sector: {item.sala}</span>
+              </div>
+            )}
+            <div className="mt-1 text-[10px] text-amber-800 font-medium truncate">
+              Docente: {item.profesor_regular_nombre || 'Docente'}
+            </div>
+          </div>
+        );
+
+      // 11. REFUERZO PEDAGÓGICO
+      case 'REFUERZO_PEDAGOGICO':
+        return (
+          <div
+            key={item.id}
+            className="group relative rounded-xl p-2.5 bg-blue-50 hover:bg-blue-100/70 border border-blue-300 shadow-xs transition-all"
+          >
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-blue-900 bg-blue-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                Refuerzo Pedagógico
+              </span>
+              {renderAccionesBloque(item)}
+            </div>
+            <h4 className="text-xs font-bold text-blue-950 mt-0.5">
+              {item.titulo || item.asignatura || 'Refuerzo de Aprendizajes'}
+            </h4>
+            {item.curso_nombre && (
+              <div className="text-[10px] text-blue-800 font-bold mt-0.5">
+                {item.curso_nombre}
+              </div>
+            )}
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[9px] font-bold text-blue-900 bg-white/90 border border-blue-200 px-1.5 py-0.5 rounded">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
+            <div className="mt-1 text-[10px] text-blue-700 font-medium truncate">
+              Docente: {item.profesor_regular_nombre}
+            </div>
+          </div>
+        );
+
+      // 12. DISPONIBILIDAD PARA REEMPLAZO
+      case 'DISPONIBILIDAD_REEMPLAZO':
+        return (
+          <div
+            key={item.id}
+            className="group relative rounded-xl p-2.5 bg-violet-50 hover:bg-violet-100/70 border border-violet-300 shadow-xs transition-all"
+          >
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <span className="inline-flex items-center gap-1 text-[9px] font-extrabold text-violet-900 bg-violet-200/90 px-1.5 py-0.5 rounded uppercase tracking-wider">
+                Disponibilidad Reemplazo
+              </span>
+              {renderAccionesBloque(item)}
+            </div>
+            <h4 className="text-xs font-bold text-violet-950 mt-0.5">
+              {item.titulo || 'Disponible para Cobertura de Licencias'}
+            </h4>
+            <div className="mt-1 text-[10px] text-violet-800 font-medium truncate">
+              Docente: {item.profesor_regular_nombre}
+            </div>
+          </div>
+        );
+
+      // CLASE REGULAR
       default:
         return (
           <div
             key={item.id}
-            className="rounded-xl p-2.5 bg-white hover:bg-slate-50 border border-slate-200 shadow-xs hover:shadow transition-all"
+            className="group relative rounded-xl p-2.5 bg-white hover:bg-slate-50 border border-slate-200 shadow-xs hover:shadow transition-all"
           >
             <div className="flex items-center justify-between gap-1 mb-1">
               <span className="font-bold text-xs text-slate-800 truncate">
                 {item.curso_nombre}
               </span>
-              {renderBadgeNivel(item.curso_nivel as string)}
+              <div className="flex items-center gap-1">
+                {renderBadgeNivel(item.curso_nivel as string)}
+                {renderAccionesBloque(item)}
+              </div>
             </div>
             <h4 className="text-xs font-semibold text-slate-900 leading-tight">
               {item.asignatura}
             </h4>
+            {item.sala && (
+              <div className="mt-1 inline-flex items-center gap-1 text-[9px] font-medium text-slate-700 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                <span>Sala: {item.sala}</span>
+              </div>
+            )}
             <div className="mt-1.5 text-[10px] text-slate-600 flex items-center gap-1 truncate">
-              <span>👤</span>
               <span className="truncate">{item.profesor_regular_nombre}</span>
             </div>
           </div>
@@ -1123,7 +1702,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   };
 
   return (
-    <div className="w-full max-w-7xl mx-auto p-4 md:p-6 space-y-6">
+    <div className="w-full max-w-[98%] mx-auto p-4 md:p-6 space-y-6">
       {/* 1. ENCABEZADO PRINCIPAL Y HERRAMIENTAS */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
         {/* Fila Superior: Título, Estado del Solver y Botones de Generación */}
@@ -1158,10 +1737,9 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <button
                 onClick={onGenerarHorario}
                 disabled={isLoading}
-                className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 active:scale-95 rounded-xl shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                className="flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-300 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
                 title="Generar solución inicial en ~20 segundos"
               >
-                <span>⚡</span>
                 <span>Resolver Rápido (20s)</span>
               </button>
             )}
@@ -1169,10 +1747,9 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <button
                 onClick={onGenerarHorarioProfundo || onGenerarHorario}
                 disabled={isLoading}
-                className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-700 hover:to-pink-700 active:scale-95 rounded-xl shadow transition-all disabled:opacity-50 cursor-pointer"
+                className="flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
                 title="Explora miles de combinaciones durante 1 minuto para máxima optimización y confort"
               >
-                <span>✨</span>
                 <span>{isLoading ? 'Optimizando combinaciones...' : 'Optimización Profunda (1 min)'}</span>
               </button>
             )}
@@ -1180,38 +1757,47 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         </div>
 
         {/* Fila Intermedia: Barra de Herramientas Oficiales y Documentos */}
-        <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {/* Botón Imprimir Horarios */}
             <button
               onClick={() => setMostrarModalImpresion(true)}
               disabled={!data?.horarios || data.horarios.length === 0}
-              className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-40"
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
               title="Abrir centro de impresión selectiva por curso o por docente"
             >
-              <span>🖨️</span>
-              <span>Imprimir Horarios...</span>
+              Imprimir Horarios...
             </button>
 
             {/* Botón Exportar Excel */}
             <button
               onClick={handleDescargarExcel}
               disabled={descargandoExcel || !data?.horarios || data.horarios.length === 0}
-              className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-40"
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-emerald-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
               title="Descargar libro Excel institucional con todas las grillas de cursos, profesores, sábana general y Ley 20.903"
             >
-              <span>📗</span>
-              <span>{descargandoExcel ? 'Generando Excel...' : 'Exportar a Excel (.xlsx)'}</span>
+              {descargandoExcel ? 'Generando Excel...' : 'Exportar a Excel (.xlsx)'}
             </button>
 
             {/* Botón Versiones de Horario */}
             <button
               onClick={() => setMostrarModalPerfiles(true)}
-              className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl shadow-xs transition-all cursor-pointer"
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-indigo-800 bg-white hover:bg-indigo-50 border border-indigo-300 rounded-lg shadow-sm transition-all cursor-pointer"
               title="Guardar versiones, rotar horarios o restaurar escenarios anteriores"
             >
-              <span>🗂️</span>
-              <span>Versiones de Horario</span>
+              Versiones de Horario
+            </button>
+
+            {/* Botón Reemplazos y Licencias Médicas */}
+            <button
+              onClick={() => {
+                setProfesorReemplazoId(profesorFiltro !== 'todos' ? Number(profesorFiltro) : null);
+                setMostrarModalReemplazo(true);
+              }}
+              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg shadow-sm transition-all cursor-pointer"
+              title="Generar y adaptar horario para docente reemplazante a partir de una licencia médica"
+            >
+              Reemplazos / Licencias
             </button>
 
             {/* Auditoría de Confort */}
@@ -1219,11 +1805,37 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <button
                 onClick={onVerAuditoriaVentanas}
                 disabled={!data?.horarios || data.horarios.length === 0}
-                className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-40"
+                className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-amber-900 bg-white hover:bg-amber-50 border border-amber-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
                 title="Auditoría de confort de docentes y compactación de ventanas"
               >
-                <span>🧘</span>
-                <span>Confort & Ventanas</span>
+                Confort & Ventanas
+              </button>
+            )}
+
+            {/* Consolidación de Días Libres */}
+            <button
+              onClick={handleConsolidarDiasLibres}
+              disabled={!data?.horarios || data.horarios.length === 0}
+              className="flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
+              title="Reubica automáticamente horas no lectivas aisladas para liberar días completos a los docentes"
+            >
+              <span>Consolidar Días Libres</span>
+              <span className="px-1.5 py-0.5 bg-emerald-200/80 text-emerald-950 rounded-full text-[10px] font-bold">
+                Auto
+              </span>
+            </button>
+
+            {/* Centro de Recomendaciones */}
+            {onVerRecomendaciones && (
+              <button
+                onClick={onVerRecomendaciones}
+                className="flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-violet-900 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded-lg shadow-sm transition-all cursor-pointer"
+                title="Centro de Recomendaciones y Diagnóstico de Rendimiento"
+              >
+                <span>Recomendaciones</span>
+                <span className="px-1.5 py-0.5 bg-violet-200/80 text-violet-900 rounded-full text-[10px] font-bold">
+                  IA
+                </span>
               </button>
             )}
           </div>
@@ -1233,59 +1845,49 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             <button
               onClick={onSeedDemo}
               disabled={isLoading}
-              className="px-3.5 py-2 text-xs font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 hover:text-slate-900 rounded-xl border border-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
+              className="px-4 py-2.5 text-sm font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg border border-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
             >
-              🌱 Recargar Demo
+              Recargar Demo
             </button>
           )}
         </div>
 
         {/* Fila Inferior: Tiras de Métricas de Actividades */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-4 border-t border-slate-100">
-          <div className="bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/70">
-            <span className="text-[10px] font-bold text-slate-500 uppercase block">Clases Regulares</span>
-            <div className="text-lg font-bold text-slate-800 mt-0.5">{metricas.regulares}</div>
-            <span className="text-[9px] text-slate-400">Docente titular solo</span>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-4 border-t border-slate-200">
+          <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+            <span className="text-xs font-semibold text-slate-600 uppercase block">Clases Regulares</span>
+            <div className="text-xl font-bold text-slate-900 mt-1">{metricas.regulares}</div>
+            <span className="text-[11px] text-slate-500">Docente titular solo</span>
           </div>
 
-          <div className="bg-purple-50/80 p-2.5 rounded-xl border border-purple-200">
-            <span className="text-[10px] font-bold text-purple-800 uppercase flex items-center gap-1">
-              <span>🤝</span> Co-Docencia
-            </span>
-            <div className="text-lg font-bold text-purple-950 mt-0.5">{metricas.coDocencia}</div>
-            <span className="text-[9px] text-purple-700 font-medium">Regular + PIE juntos</span>
+          <div className="bg-purple-50 p-3 rounded-lg border border-purple-200">
+            <span className="text-xs font-semibold text-purple-900 uppercase block">Co-Docencia</span>
+            <div className="text-xl font-bold text-purple-950 mt-1">{metricas.coDocencia}</div>
+            <span className="text-[11px] text-purple-700">Regular + PIE juntos</span>
           </div>
 
-          <div className="bg-emerald-50/80 p-2.5 rounded-xl border border-emerald-200">
-            <span className="text-[10px] font-bold text-emerald-800 uppercase flex items-center gap-1">
-              <span>🏫</span> Aula Recursos
-            </span>
-            <div className="text-lg font-bold text-emerald-950 mt-0.5">{metricas.ar}</div>
-            <span className="text-[9px] text-emerald-700 font-medium">Atención NEE en grupo</span>
+          <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-200">
+            <span className="text-xs font-semibold text-emerald-900 uppercase block">Aula Recursos</span>
+            <div className="text-xl font-bold text-emerald-950 mt-1">{metricas.ar}</div>
+            <span className="text-[11px] text-emerald-700">Atención NEE en grupo</span>
           </div>
 
-          <div className="bg-indigo-50/80 p-2.5 rounded-xl border border-indigo-200">
-            <span className="text-[10px] font-bold text-indigo-800 uppercase flex items-center gap-1">
-              <span>🎓</span> Electivos
-            </span>
-            <div className="text-lg font-bold text-indigo-950 mt-0.5">{metricas.electivos}</div>
-            <span className="text-[9px] text-indigo-700 font-medium">3° y 4° simultáneo</span>
+          <div className="bg-indigo-50 p-3 rounded-lg border border-indigo-200">
+            <span className="text-xs font-semibold text-indigo-900 uppercase block">Electivos</span>
+            <div className="text-xl font-bold text-indigo-950 mt-1">{metricas.electivos}</div>
+            <span className="text-[11px] text-indigo-700">3° y 4° simultáneo</span>
           </div>
 
-          <div className="bg-sky-50/80 p-2.5 rounded-xl border border-sky-200">
-            <span className="text-[10px] font-bold text-sky-800 uppercase flex items-center gap-1">
-              <span>👥</span> Colaborativo
-            </span>
-            <div className="text-lg font-bold text-sky-950 mt-0.5">{metricas.colab}</div>
-            <span className="text-[9px] text-sky-700 font-medium">Dec. 170 (sin alumnos)</span>
+          <div className="bg-sky-50 p-3 rounded-lg border border-sky-200">
+            <span className="text-xs font-semibold text-sky-900 uppercase block">Colaborativo</span>
+            <div className="text-xl font-bold text-sky-950 mt-1">{metricas.colab}</div>
+            <span className="text-[11px] text-sky-700">Dec. 170 (sin alumnos)</span>
           </div>
 
-          <div className="bg-amber-50/80 p-2.5 rounded-xl border border-amber-200">
-            <span className="text-[10px] font-bold text-amber-800 uppercase flex items-center gap-1">
-              <span>📜</span> Ley 20.903
-            </span>
-            <div className="text-lg font-bold text-amber-950 mt-0.5">{metricas.noLectivas}</div>
-            <span className="text-[9px] text-amber-700 font-medium">No lectivas inst.</span>
+          <div className="bg-amber-50 p-3 rounded-lg border border-amber-200">
+            <span className="text-xs font-semibold text-amber-900 uppercase block">Ley 20.903</span>
+            <div className="text-xl font-bold text-amber-950 mt-1">{metricas.noLectivas}</div>
+            <span className="text-[11px] text-amber-700">No lectivas inst.</span>
           </div>
         </div>
       </div>
@@ -1306,16 +1908,16 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
             >
               <option value="todos">Todos los Niveles</option>
-              <option value="Parvularia">🧸 Parvularia (Kínder / Pre-Kínder)</option>
-              <option value="Basica">🎒 Educación Básica</option>
-              <option value="Media">🎓 Educación Media</option>
-              <option value="EPJA">🌙 Educación Adultos (EPJA)</option>
+              <option value="Parvularia">Parvularia (Kínder / Pre-Kínder)</option>
+              <option value="Basica">Educación Básica</option>
+              <option value="Media">Educación Media</option>
+              <option value="EPJA">Educación Adultos (EPJA)</option>
             </select>
           </div>
 
           {/* Filtro 2: Curso */}
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold text-slate-700">🏫 Curso:</label>
+            <label className="text-xs font-bold text-slate-700">Curso:</label>
             <select
               value={cursoFiltro}
               onChange={(e) => setCursoFiltro(e.target.value)}
@@ -1335,7 +1937,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
           {/* Filtro 3: Docente */}
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold text-slate-700">👤 Horario Personal Docente:</label>
+            <label className="text-xs font-bold text-slate-700">Horario Personal Docente:</label>
             <select
               value={profesorFiltro}
               onChange={(e) => setProfesorFiltro(e.target.value)}
@@ -1374,7 +1976,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         {(cursoFiltro !== 'todos' || profesorFiltro !== 'todos') && (
           <div className="bg-indigo-50/90 border border-indigo-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2">
-              <span className="text-base">🎯</span>
+              
               <div>
                 <span className="font-bold text-indigo-950">Visualización Enfocada: </span>
                 {cursoFiltro !== 'todos' && cursoFiltro !== 'no_lectivas' && (
@@ -1400,18 +2002,28 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                   onClick={() => handleImprimirCursos([Number(cursoFiltro)])}
                   className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
-                  <span>🖨️</span>
                   <span>Imprimir este Curso</span>
                 </button>
               )}
               {profesorFiltro !== 'todos' && (
-                <button
-                  onClick={() => handleImprimirProfesores([Number(profesorFiltro)])}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <span>🖨️</span>
-                  <span>Imprimir este Docente</span>
-                </button>
+                <>
+                  <button
+                    onClick={() => handleImprimirProfesores([Number(profesorFiltro)])}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Imprimir este Docente</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setProfesorReemplazoId(Number(profesorFiltro));
+                      setMostrarModalReemplazo(true);
+                    }}
+                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                    title="Clonar horario de este docente para un reemplazante por licencia"
+                  >
+                    <span>Reemplazo por Licencia</span>
+                  </button>
+                </>
               )}
               <button
                 onClick={() => {
@@ -1430,7 +2042,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
           {/* Segmentador Días */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-bold text-slate-600 text-[11px] uppercase mr-1">📅 Día:</span>
+            <span className="font-bold text-slate-600 text-xs uppercase mr-1">Día:</span>
             <button
               onClick={() => setDiaFiltro('todos')}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
@@ -1458,7 +2070,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
           {/* Segmentador Franja Horaria */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-bold text-slate-600 text-[11px] uppercase mr-1">🕒 Franja:</span>
+            <span className="font-bold text-slate-600 text-xs uppercase mr-1">Franja:</span>
             <button
               onClick={() => setJornadaFiltro('todas')}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
@@ -1497,7 +2109,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                   : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
               }`}
             >
-              🌙 EPJA (11-12)
+              EPJA (11-12)
             </button>
           </div>
         </div>
@@ -1567,23 +2179,23 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                 const esBloque3 = bloque.startsWith('Bloque 3');
                 const esBloque5 = bloque.startsWith('Bloque 5');
                 const esBloque7 = bloque.startsWith('Bloque 7');
-                const esConsejo = bloque.includes('Consejo');
+                const esConsejo = bloque === BLOQUE_CONSEJO_PROFESORES;
+                const esConsejoParvularia = bloque === BLOQUE_CONSEJO_PARVULARIA;
                 const esPrimerEpja = bloque.includes('Bloque 11 EPJA');
 
                 return (
                   <React.Fragment key={bloque}>
                     {/* 1. PRIMER RECREO DE LA MAÑANA (09:30 - 09:50) */}
                     {esBloque3 && (
-                      <tr className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border-y-2 border-emerald-300">
-                        <td className="py-2.5 px-3 text-center bg-emerald-100/80 border-r border-emerald-300">
-                          <span className="font-black text-emerald-950 text-xs block">09:30 - 09:50</span>
-                          <span className="text-[10px] font-bold text-emerald-700 bg-white/80 px-1.5 py-0.5 rounded">20 MIN</span>
+                      <tr className="bg-slate-100 border-y border-slate-300">
+                        <td className="py-2 px-3 text-center bg-slate-200 border-r border-slate-300">
+                          <span className="font-bold text-slate-900 text-xs block">09:30 - 09:50</span>
+                          <span className="text-[10px] font-semibold text-slate-700 bg-white px-1.5 py-0.5 rounded border border-slate-300">20 MIN</span>
                         </td>
-                        <td colSpan={diasVisibles.length} className="py-2.5 px-4 text-center">
-                          <div className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-900 tracking-wide uppercase">
-                            <span>🔔</span>
+                        <td colSpan={diasVisibles.length} className="py-2 px-4 text-center">
+                          <div className="flex items-center justify-center gap-2 text-xs font-bold text-slate-800 tracking-wide uppercase">
                             <span>Primer Recreo — Rutina, Hábitos y Pausa Pedagógica</span>
-                            <span className="text-[10px] lowercase text-emerald-700 bg-emerald-200/80 px-2 py-0.5 rounded-full font-semibold">
+                            <span className="text-[10px] lowercase text-slate-600 bg-white px-2 py-0.5 rounded-full font-medium border border-slate-300">
                               recreo estudiantes y docentes
                             </span>
                           </div>
@@ -1593,16 +2205,15 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
                     {/* 2. SEGUNDO RECREO DE LA MAÑANA (11:20 - 11:40) */}
                     {esBloque5 && (
-                      <tr className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border-y-2 border-emerald-300">
-                        <td className="py-2.5 px-3 text-center bg-emerald-100/80 border-r border-emerald-300">
-                          <span className="font-black text-emerald-950 text-xs block">11:20 - 11:40</span>
-                          <span className="text-[10px] font-bold text-emerald-700 bg-white/80 px-1.5 py-0.5 rounded">20 MIN</span>
+                      <tr className="bg-slate-100 border-y border-slate-300">
+                        <td className="py-2 px-3 text-center bg-slate-200 border-r border-slate-300">
+                          <span className="font-bold text-slate-900 text-xs block">11:20 - 11:40</span>
+                          <span className="text-[10px] font-semibold text-slate-700 bg-white px-1.5 py-0.5 rounded border border-slate-300">20 MIN</span>
                         </td>
-                        <td colSpan={diasVisibles.length} className="py-2.5 px-4 text-center">
-                          <div className="flex items-center justify-center gap-2 text-xs font-bold text-emerald-900 tracking-wide uppercase">
-                            <span>🔔</span>
+                        <td colSpan={diasVisibles.length} className="py-2 px-4 text-center">
+                          <div className="flex items-center justify-center gap-2 text-xs font-bold text-slate-800 tracking-wide uppercase">
                             <span>Segundo Recreo — Recreo Libre, Juegos y Hábitos de Higiene</span>
-                            <span className="text-[10px] lowercase text-emerald-700 bg-emerald-200/80 px-2 py-0.5 rounded-full font-semibold">
+                            <span className="text-[10px] lowercase text-slate-600 bg-white px-2 py-0.5 rounded-full font-medium border border-slate-300">
                               recreo general
                             </span>
                           </div>
@@ -1612,45 +2223,59 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
                     {/* 3. ALMUERZO INSTITUCIONAL Y CAMBIO DE JORNADA (13:10 - 13:55) */}
                     {esBloque7 && (
-                      <tr className="bg-gradient-to-r from-rose-100 via-pink-100 to-rose-100 border-y-2 border-rose-300 shadow-xs">
-                        <td className="py-3 px-3 text-center bg-rose-200/90 border-r border-rose-300">
-                          <span className="font-black text-rose-950 text-xs block">13:10 - 13:55</span>
-                          <span className="text-[10px] font-bold text-rose-800 bg-white/80 px-1.5 py-0.5 rounded">45 MIN</span>
+                      <tr className="bg-slate-200 border-y border-slate-300">
+                        <td className="py-2.5 px-3 text-center bg-slate-300 border-r border-slate-300">
+                          <span className="font-bold text-slate-900 text-xs block">13:10 - 13:55</span>
+                          <span className="text-[10px] font-semibold text-slate-800 bg-white px-1.5 py-0.5 rounded border border-slate-300">45 MIN</span>
                         </td>
-                        <td colSpan={diasVisibles.length} className="py-3 px-4 text-center">
-                          <div className="flex flex-col sm:flex-row items-center justify-center gap-2 text-xs font-black text-rose-950 tracking-wide uppercase">
-                            <div className="flex items-center gap-2">
-                              <span className="text-base">🍱</span>
-                              <span>Almuerzo Institucional & Cambio de Jornada</span>
-                            </div>
-                            <span className="text-[10px] normal-case font-bold text-rose-800 bg-rose-200/90 px-2.5 py-0.5 rounded-full border border-rose-300">
-                              Salida Kínder (Mañana 08:00 - 13:10) ➔ Recepción Pre-Kínder (Tarde 13:50 - 18:00)
+                        <td colSpan={diasVisibles.length} className="py-2.5 px-4 text-center">
+                          <div className="flex flex-col sm:flex-row items-center justify-center gap-2 text-xs font-bold text-slate-900 tracking-wide uppercase">
+                            <span>Almuerzo Institucional & Cambio de Jornada</span>
+                            <span className="text-[10px] normal-case font-medium text-slate-700 bg-white px-2.5 py-0.5 rounded-full border border-slate-300">
+                              Salida Kínder (Mañana 08:00 - 12:55) a Recepción Pre-Kínder (Tarde 12:55 - 15:55)
                             </span>
                           </div>
                         </td>
                       </tr>
                     )}
 
-                    {/* 4. CONSEJO DE PROFESORES (MARTES 16:30 - 18:30) */}
+                    {/* 4. CONSEJO TÉCNICO PARVULARIA (JUEVES 15:55 - 17:00) */}
+                    {esConsejoParvularia && (
+                      <tr className="bg-slate-900 text-white border-y border-slate-700">
+                        <td className="py-2.5 px-3 text-center bg-rose-950 border-r border-rose-800">
+                          <span className="font-extrabold text-rose-200 text-xs block">15:55 - 17:00</span>
+                          <span className="text-[10px] font-bold text-amber-300 bg-rose-900/80 px-1.5 py-0.5 rounded">JUEVES</span>
+                        </td>
+                        <td
+                          colSpan={diasVisibles.length}
+                          className="py-2.5 px-4 text-xs font-bold uppercase tracking-wider text-center bg-slate-900 text-white"
+                        >
+                          <div className="flex items-center justify-center gap-2">
+                            <span>Consejo Técnico Parvularia • Régimen Quincenal Alternado (Semana A: Kínder / Semana B: Pre-Kínder)</span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+
+                    {/* 5. CONSEJO DE PROFESORES (MARTES 16:30 - 18:30) */}
                     {esConsejo && (
-                      <tr className="bg-gradient-to-r from-indigo-900 via-blue-900 to-indigo-900 text-white border-y-2 border-indigo-400">
+                      <tr className="bg-slate-900 text-white border-y border-slate-700">
                         <td className="py-2.5 px-3 text-center bg-indigo-950 border-r border-indigo-700">
                           <span className="font-extrabold text-indigo-200 text-xs block">16:30 - 18:30</span>
                           <span className="text-[10px] font-bold text-amber-300 bg-indigo-900/80 px-1.5 py-0.5 rounded">MARTES</span>
                         </td>
                         <td
                           colSpan={diasVisibles.length}
-                          className="py-2.5 px-4 text-xs font-bold uppercase tracking-wider text-center bg-gradient-to-r from-indigo-950 via-indigo-900 to-indigo-950 shadow-inner"
+                          className="py-2.5 px-4 text-xs font-bold uppercase tracking-wider text-center bg-slate-900 text-white"
                         >
                           <div className="flex items-center justify-center gap-2">
-                            <span>🏛️</span>
                             <span>Consejo de Profesores • Bloque Institucional Inamovible (Solo Planta Docente)</span>
                           </div>
                         </td>
                       </tr>
                     )}
 
-                    {/* 5. DIVISOR VISUAL PARA JORNADA VESPERTINA EPJA */}
+                    {/* 6. DIVISOR VISUAL PARA JORNADA VESPERTINA EPJA */}
                     {esPrimerEpja && (
                       <tr className="bg-slate-800 text-amber-300 border-y-2 border-amber-400">
                         <td className="py-2.5 px-3 text-center bg-slate-900 border-r border-slate-700">
@@ -1659,10 +2284,9 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                         </td>
                         <td
                           colSpan={diasVisibles.length}
-                          className="py-2.5 px-4 text-xs font-bold uppercase tracking-wider text-center bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 shadow-inner"
+                          className="py-2.5 px-4 text-xs font-bold uppercase tracking-wider text-center bg-slate-950 text-slate-100"
                         >
                           <div className="flex items-center justify-center gap-2">
-                            <span>🌙</span>
                             <span>Jornada Vespertina — EPJA (Educación de Jóvenes y Adultos: 18:00 - 20:15)</span>
                           </div>
                         </td>
@@ -1690,9 +2314,17 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                             className="p-2 border-r last:border-r-0 border-slate-200 align-top min-w-[170px] min-h-28"
                           >
                             {actividades.length === 0 ? (
-                              <div className="h-full min-h-[50px] w-full rounded-xl border border-dashed border-slate-100 flex items-center justify-center p-2 text-slate-300 text-[11px] font-light">
-                                {esConsejo && dia !== 'Martes' ? '—' : 'Disponible'}
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleAbrirModalAsignar(dia, bloque)}
+                                className="h-full min-h-[50px] w-full rounded-xl border border-dashed border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/50 flex items-center justify-center p-2 text-slate-300 hover:text-indigo-600 text-[11px] font-medium transition cursor-pointer group"
+                                title={`Asignar actividad o bloque manual en ${dia} ${bloque.split('(')[0].trim()}`}
+                              >
+                                <span className="hidden group-hover:inline font-bold">+ Asignar</span>
+                                <span className="group-hover:hidden">
+                                  {(esConsejo && dia !== 'Martes') || (esConsejoParvularia && dia !== 'Jueves') ? '—' : 'Disponible'}
+                                </span>
+                              </button>
                             ) : (
                               <div className="space-y-2">
                                 {actividades.map((item) => renderTarjetaActividad(item))}
@@ -1718,7 +2350,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             {/* Encabezado del Modal */}
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div className="flex items-center gap-3">
-                <span className="text-2xl">🖨️</span>
+                
                 <div>
                   <h3 className="text-base font-bold text-slate-900">
                     Centro de Impresión de Horarios
@@ -1750,7 +2382,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  🏫 Por Curso ({cursosDisponibles.length})
+                  Por Curso ({cursosDisponibles.length})
                 </button>
                 <button
                   onClick={() => {
@@ -1763,7 +2395,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  👤 Por Docente ({profesoresDisponibles.length})
+                  Por Docente ({profesoresDisponibles.length})
                 </button>
               </div>
 
@@ -1790,14 +2422,14 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                       disabled={cursosSeleccionadosImp.length === 0}
                       className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
                     >
-                      🖨️ Imprimir Marcados ({cursosSeleccionadosImp.length})
+                      Imprimir Marcados ({cursosSeleccionadosImp.length})
                     </button>
                     <button
                       onClick={() => handleImprimirCursos(cursosDisponibles.map((c) => c.id))}
                       disabled={cursosDisponibles.length === 0}
                       className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
                     >
-                      ⚡ Imprimir TODOS
+                      Imprimir Todos
                     </button>
                   </>
                 ) : (
@@ -1821,14 +2453,14 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                       disabled={profesoresSeleccionadosImp.length === 0}
                       className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
                     >
-                      🖨️ Imprimir Marcados ({profesoresSeleccionadosImp.length})
+                      Imprimir Marcados ({profesoresSeleccionadosImp.length})
                     </button>
                     <button
                       onClick={() => handleImprimirProfesores(profesoresDisponibles.map((p) => p.id))}
                       disabled={profesoresDisponibles.length === 0}
                       className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
                     >
-                      ⚡ Imprimir TODOS
+                      Imprimir Todos
                     </button>
                   </>
                 )}
@@ -1842,9 +2474,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                 value={busquedaImpresion}
                 onChange={(e) => setBusquedaImpresion(e.target.value)}
                 placeholder={
-                  modoImpresion === 'curso'
-                    ? '🔍 Buscar curso (ej: 1° Básico, 2° Medio...)'
-                    : '🔍 Buscar docente por nombre...'
+                  modoImpresion === 'curso' ? 'Buscar curso (ej: 1° Básico, 2° Medio...)' : 'Buscar docente por nombre...'
                 }
                 className="text-xs bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 w-72 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
@@ -1905,9 +2535,9 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                           <button
                             onClick={() => handleImprimirCursos([c.id])}
                             title={`Imprimir solo ${c.nombre}`}
-                            className="ml-2 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition-colors shrink-0 cursor-pointer"
+                            className="ml-2 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors shrink-0 cursor-pointer"
                           >
-                            🖨️
+                            Imprimir
                           </button>
                         </div>
                       );
@@ -1948,16 +2578,16 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                             <div className="truncate">
                               <div className="text-xs font-bold text-slate-900 truncate">{p.nombre}</div>
                               <div className="text-[10px] text-slate-500">
-                                {p.esPie ? '⭐ Educador(a) PIE' : '👤 Docente Titular'}
+                                {p.esPie ? 'Educador(a) PIE' : 'Docente Titular'}
                               </div>
                             </div>
                           </label>
                           <button
                             onClick={() => handleImprimirProfesores([p.id])}
                             title={`Imprimir solo el horario de ${p.nombre}`}
-                            className="ml-2 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition-colors shrink-0 cursor-pointer"
+                            className="ml-2 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-sm transition-colors shrink-0 cursor-pointer"
                           >
-                            🖨️
+                            Imprimir
                           </button>
                         </div>
                       );
@@ -1995,6 +2625,420 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           }
         }}
       />
+
+      {/* Modal para Asignar Actividad o Bloque Manual */}
+      {modalAsignar.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">Asignar Actividad Manual al Horario</h3>
+                <p className="text-xs text-slate-300">
+                  {modalAsignar.dia} • {modalAsignar.bloque}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalAsignar({ isOpen: false, dia: 'Lunes', bloque: '' })}
+                className="text-slate-400 hover:text-white text-lg p-1 transition cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleGuardarBloqueManual} className="p-6 space-y-4 text-xs text-slate-700">
+              {/* Docente */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-800">
+                    Docente Responsable <span className="text-rose-500">*</span>
+                  </label>
+                  <span className="text-[10px] text-slate-500 font-medium">
+                    🟢 Libre / 🔴 Ocupado en este bloque
+                  </span>
+                </div>
+                <select
+                  value={formAsignar.profesor_id}
+                  onChange={(e) => setFormAsignar({ ...formAsignar, profesor_id: Number(e.target.value) })}
+                  className={`w-full bg-slate-50 border rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-indigo-500 ${
+                    formAsignar.profesor_id && docentesOcupadosEnBloque.has(formAsignar.profesor_id)
+                      ? 'border-rose-400 bg-rose-50/40 text-rose-900'
+                      : 'border-slate-300'
+                  }`}
+                  required
+                >
+                  <option value={0}>-- Selecciona Docente --</option>
+                  {listaProfesoresParaAsignar.map((p) => {
+                    const ocupado = docentesOcupadosEnBloque.get(p.id);
+                    return (
+                      <option key={p.id} value={p.id} className={ocupado ? 'text-rose-600 font-medium' : 'text-slate-800'}>
+                        {ocupado ? `🔴 [OCUPADO: ${ocupado}]` : '🟢 [DISPONIBLE]'} {p.nombre} {p.esPie ? '(Docente PIE)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+
+                {/* Alerta de Conflicto Docente */}
+                {formAsignar.profesor_id && docentesOcupadosEnBloque.has(formAsignar.profesor_id) && (
+                  <div className="mt-2 p-2.5 bg-rose-50 border border-rose-300 rounded-xl text-rose-800 text-xs flex items-start gap-2 shadow-xs">
+                    <span className="text-sm">⚠️</span>
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-rose-900">Tope de Horario Docente Detectado:</p>
+                      <p className="text-[11px] leading-tight text-rose-800">
+                        Este docente ya tiene una clase asignada en este bloque:{' '}
+                        <strong>{docentesOcupadosEnBloque.get(formAsignar.profesor_id)}</strong>.
+                        Para evitar colisiones, selecciona un docente disponible o reubica la clase previa.
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Tipo de Actividad */}
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">
+                  Tipo de Actividad <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  value={formAsignar.tipo_actividad}
+                  onChange={(e) => {
+                    const tipo = e.target.value;
+                    let tituloSugerido = 'Trabajo Pedagógico';
+                    let salaSugerida = 'Sala de Profesores';
+                    if (tipo === 'TURNO_PATIO') {
+                      tituloSugerido = 'Turno de Patio y Vigilancia';
+                      salaSugerida = 'Patio Central';
+                    } else if (tipo === 'REFUERZO_PEDAGOGICO') {
+                      tituloSugerido = 'Refuerzo Pedagógico';
+                      salaSugerida = 'Sala de Clases';
+                    } else if (tipo === 'DISPONIBILIDAD_REEMPLAZO') {
+                      tituloSugerido = 'Disponibilidad para Reemplazos';
+                      salaSugerida = 'Sala de Profesores';
+                    } else if (tipo === 'CLASE_REGULAR') {
+                      tituloSugerido = 'Clase / Taller';
+                      salaSugerida = 'Sala de Clases';
+                    } else if (tipo === 'LEY_20903') {
+                      tituloSugerido = 'Horas No Lectivas Ley 20.903';
+                      salaSugerida = 'Sala de Profesores';
+                    } else if (tipo === 'ATENCION_APODERADOS') {
+                      tituloSugerido = 'Atención de Apoderados';
+                      salaSugerida = 'Oficina UTP';
+                    } else if (tipo === 'REUNION_COORDINACION') {
+                      tituloSugerido = 'Reunión de Coordinación';
+                      salaSugerida = 'Sala de Profesores';
+                    }
+                    setFormAsignar({
+                      ...formAsignar,
+                      tipo_actividad: tipo,
+                      titulo: tituloSugerido,
+                      sala: salaSugerida,
+                    });
+                  }}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="TRABAJO_PEDAGOGICO">Trabajo Pedagógico</option>
+                  <option value="TURNO_PATIO">Turno de Patio / Recreo</option>
+                  <option value="REFUERZO_PEDAGOGICO">Refuerzo Pedagógico</option>
+                  <option value="DISPONIBILIDAD_REEMPLAZO">Disponibilidad de Reemplazo</option>
+                  <option value="CLASE_REGULAR">Clase Regular / Taller</option>
+                  <option value="LEY_20903">Ley 20.903 (No Lectiva)</option>
+                  <option value="ATENCION_APODERADOS">Atención de Apoderados</option>
+                  <option value="REUNION_COORDINACION">Reunión de Coordinación</option>
+                </select>
+              </div>
+
+              {/* Título de la actividad */}
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">
+                  Título o Descripción de la Actividad <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={formAsignar.titulo}
+                  onChange={(e) => setFormAsignar({ ...formAsignar, titulo: e.target.value })}
+                  placeholder="Ej: Turno Patio Central, Refuerzo Matemática..."
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium focus:ring-2 focus:ring-indigo-500"
+                  required
+                />
+              </div>
+
+              {/* Curso (Opcional) y Sala */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">
+                    Curso Vinculado (Opcional)
+                  </label>
+                  <select
+                    value={formAsignar.curso_id || ''}
+                    onChange={(e) =>
+                      setFormAsignar({
+                        ...formAsignar,
+                        curso_id: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                    className={`w-full bg-slate-50 border rounded-xl px-3 py-2 text-xs font-medium focus:ring-2 focus:ring-indigo-500 ${
+                      formAsignar.curso_id && cursosOcupadosEnBloque.has(formAsignar.curso_id)
+                        ? 'border-rose-400 bg-rose-50/40 text-rose-900'
+                        : 'border-slate-300'
+                    }`}
+                  >
+                    <option value="">-- Sin Curso (Actividad Libre / Docente) --</option>
+                    {cursosDisponibles.map((c) => {
+                      const ocupado = cursosOcupadosEnBloque.get(c.id);
+                      return (
+                        <option key={c.id} value={c.id} className={ocupado ? 'text-rose-600 font-medium' : 'text-slate-800'}>
+                          {ocupado ? `🔴 [OCUPADO: ${ocupado}]` : '🟢 [LIBRE]'} {c.nombre}
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  {/* Alerta de Conflicto Curso */}
+                  {formAsignar.curso_id && cursosOcupadosEnBloque.has(formAsignar.curso_id) && (
+                    <div className="mt-2 p-2 bg-rose-50 border border-rose-300 rounded-lg text-rose-800 text-[11px] leading-tight">
+                      <strong>Tope en el Curso:</strong> El curso ya tiene asignada la clase{' '}
+                      <strong>{cursosOcupadosEnBloque.get(formAsignar.curso_id)}</strong>.
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">
+                    Espacio / Sala
+                  </label>
+                  <input
+                    type="text"
+                    value={formAsignar.sala}
+                    onChange={(e) => setFormAsignar({ ...formAsignar, sala: e.target.value })}
+                    placeholder="Ej: Patio Central, CRA..."
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+
+              {/* Botones de acción */}
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setModalAsignar({ isOpen: false, dia: 'Lunes', bloque: '' })}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    guardandoBloqueManual ||
+                    Boolean(formAsignar.profesor_id && docentesOcupadosEnBloque.has(formAsignar.profesor_id)) ||
+                    Boolean(formAsignar.curso_id && cursosOcupadosEnBloque.has(formAsignar.curso_id))
+                  }
+                  className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {guardandoBloqueManual
+                    ? 'Guardando...'
+                    : (formAsignar.profesor_id && docentesOcupadosEnBloque.has(formAsignar.profesor_id)) ||
+                      (formAsignar.curso_id && cursosOcupadosEnBloque.has(formAsignar.curso_id))
+                    ? 'Bloqueado por Tope Horario'
+                    : 'Guardar Bloque'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para Mover o Intercambiar Bloque */}
+      {modalMover.isOpen && modalMover.item && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-6 py-4 bg-indigo-950 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold">Mover o Intercambiar Bloque</h3>
+                <p className="text-xs text-indigo-200">
+                  Reubica este bloque para consolidar jornadas o dejar días libres
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalMover({ isOpen: false, item: null, nuevoDia: 'Lunes', nuevoBloque: '' })}
+                className="text-slate-400 hover:text-white text-lg p-1 transition cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs text-slate-700">
+              {/* Tarjeta Informativa del Bloque Actual */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Bloque Seleccionado
+                </span>
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    {modalMover.item.asignatura || modalMover.item.titulo}
+                  </h4>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-800">
+                    {modalMover.item.tipo_actividad}
+                  </span>
+                </div>
+                <div className="text-slate-600 font-medium">
+                  Docente:{' '}
+                  <strong>
+                    {modalMover.item.profesor_regular_nombre || modalMover.item.profesor_pie_nombre || 'Docente'}
+                  </strong>
+                  {modalMover.item.curso_nombre && <span> • Curso: <strong>{modalMover.item.curso_nombre}</strong></span>}
+                </div>
+                <div className="text-indigo-700 font-semibold text-[11px] pt-1">
+                  📍 Posición Actual: {modalMover.item.dia} • {modalMover.item.bloque}
+                </div>
+              </div>
+
+              {/* Selectores de Nuevo Día y Nuevo Bloque */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">
+                    Día de Destino
+                  </label>
+                  <select
+                    value={modalMover.nuevoDia}
+                    onChange={(e) => setModalMover({ ...modalMover, nuevoDia: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-indigo-500"
+                  >
+                    {DIAS_SEMANA.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">
+                    Bloque de Destino
+                  </label>
+                  <select
+                    value={modalMover.nuevoBloque}
+                    onChange={(e) => setModalMover({ ...modalMover, nuevoBloque: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold focus:ring-2 focus:ring-indigo-500"
+                  >
+                    {bloquesVisibles.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Diagnóstico en Tiempo Real */}
+              {diagnosticoDestino && (
+                <div className="space-y-2 pt-1">
+                  {diagnosticoDestino.mismoBloque ? (
+                    <div className="p-2.5 bg-slate-100 border border-slate-200 rounded-xl text-slate-600 text-xs">
+                      ℹ️ Selecciona un día o bloque diferente para mover o intercambiar.
+                    </div>
+                  ) : diagnosticoDestino.hayTopeCurso ? (
+                    <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-rose-800 text-xs flex items-start gap-2 shadow-xs">
+                      <span className="text-sm">⚠️</span>
+                      <div>
+                        <span className="font-bold">Tope de Horario en el Curso:</span>
+                        <p className="mt-0.5 text-[11px] leading-tight">
+                          {diagnosticoDestino.detalleTopeCurso}
+                        </p>
+                      </div>
+                    </div>
+                  ) : diagnosticoDestino.esIntercambioPosible ? (
+                    <div className="p-3 bg-indigo-50 border border-indigo-300 rounded-xl text-indigo-950 text-xs flex items-start gap-2 shadow-xs">
+                      <span className="text-sm">🔄</span>
+                      <div>
+                        <span className="font-bold">Intercambio de Bloques del Mismo Docente:</span>
+                        <p className="mt-0.5 text-[11px] leading-tight text-indigo-900">
+                          En ese bloque, el docente ya tiene:{' '}
+                          <strong>
+                            {diagnosticoDestino.itemEnDestinoMismoProf?.titulo ||
+                              diagnosticoDestino.itemEnDestinoMismoProf?.asignatura}{' '}
+                            ({diagnosticoDestino.itemEnDestinoMismoProf?.curso_nombre || 'Actividad'})
+                          </strong>
+                          . Al confirmar, ambos bloques <strong>intercambiarán posiciones</strong> limpiamente.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-950 text-xs flex items-start gap-2 shadow-xs">
+                      <span className="text-sm">🟢</span>
+                      <div>
+                        <span className="font-bold">Bloque de Destino Disponible:</span>
+                        <p className="mt-0.5 text-[11px] leading-tight text-emerald-900">
+                          El docente y el curso están 100% libres en este bloque.
+                        </p>
+                        {diagnosticoDestino.dejaDiaOrigenLibre && (
+                          <div className="mt-1.5 p-1.5 bg-emerald-100/80 rounded-lg text-emerald-950 font-bold flex items-center gap-1.5">
+                            <span>🎉</span>
+                            <span>
+                              ¡Beneficio Docente! Al mover este bloque fuera de {modalMover.item.dia}, el docente quedará con el día <strong>{modalMover.item.dia} 100% LIBRE</strong>.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Botones de acción */}
+              <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setModalMover({ isOpen: false, item: null, nuevoDia: 'Lunes', nuevoBloque: '' })}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer"
+                >
+                  Cancelar
+                </button>
+
+                {diagnosticoDestino?.esIntercambioPosible ? (
+                  <button
+                    type="button"
+                    onClick={() => handleEjecutarIntercambio(diagnosticoDestino.itemEnDestinoMismoProf!.id)}
+                    disabled={ejecutandoMovimiento}
+                    className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition shadow-sm cursor-pointer disabled:opacity-50"
+                  >
+                    {ejecutandoMovimiento ? 'Intercambiando...' : 'Intercambiar Bloques 🔄'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleEjecutarMoverBloque}
+                    disabled={
+                      ejecutandoMovimiento ||
+                      Boolean(diagnosticoDestino?.mismoBloque) ||
+                      Boolean(diagnosticoDestino?.hayTopeCurso)
+                    }
+                    className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {ejecutandoMovimiento ? 'Moviendo...' : 'Mover Bloque ↔'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para Clonar Horario a Reemplazante por Licencia Médica */}
+      {mostrarModalReemplazo && (
+        <ModalClonarReemplazo
+          isOpen={mostrarModalReemplazo}
+          onClose={() => setMostrarModalReemplazo(false)}
+          apiBaseUrl={apiBaseUrl}
+          profesorPreseleccionadoId={profesorReemplazoId}
+          horarios={data?.horarios || []}
+          onReemplazoCreado={async () => {
+            if (onRecargar) {
+              await onRecargar();
+            }
+          }}
+        />
+      )}
     </div>
   );
 };
