@@ -626,6 +626,83 @@ class TimetableSolverService:
                 dias_liberados += 1
                 cambios.append(f"Día {dia_origen} de {prof.nombre} liberado completamente (Día Libre).")
 
+        # PASO 2: Elevación de jornadas cortas (días que tienen 1, 2 o 3 bloques)
+        # Si el docente tiene un día con baja carga aislada (1-3 bloques) y tiene horas no lectivas
+        # en otros días con alta carga (>= 5 bloques), transferir horas no lectivas contiguas hacia
+        # el día corto para elevarlo a 4+ bloques continuos y compactos.
+        dias_cortos = [d for d in self.dias if 1 <= len(dias_ocupados[d]) < 4]
+        for dia_corto in dias_cortos:
+            while 1 <= len(dias_ocupados[dia_corto]) < 4:
+                dia_donante = None
+                blq_donante = None
+                for d_don in sorted(self.dias, key=lambda d: len(dias_ocupados[d]), reverse=True):
+                    if d_don == dia_corto or len(dias_ocupados[d_don]) < 5:
+                        continue
+
+                    idxs_don = sorted([BLOQUES_DIURNOS.index(b.bloque) for b in dias_ocupados[d_don] if b.bloque in BLOQUES_DIURNOS])
+                    if not idxs_don:
+                        continue
+                    min_don, max_don = min(idxs_don), max(idxs_don)
+
+                    no_lects_don = [
+                        b for b in dias_ocupados[d_don]
+                        if b.profesor_id == profesor_id and b.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS")
+                        and b.bloque in BLOQUES_DIURNOS
+                    ]
+                    if not no_lects_don:
+                        continue
+
+                    candidato = None
+                    for b in no_lects_don:
+                        idx_b = BLOQUES_DIURNOS.index(b.bloque)
+                        if idx_b == max_don or idx_b == min_don:
+                            candidato = b
+                            break
+                    if not candidato:
+                        candidato = no_lects_don[0]
+
+                    if candidato:
+                        dia_donante = d_don
+                        blq_donante = candidato
+                        break
+
+                if not dia_donante or not blq_donante:
+                    break
+
+                idxs_corto = [BLOQUES_DIURNOS.index(x.bloque) for x in dias_ocupados[dia_corto] if x.bloque in BLOQUES_DIURNOS]
+                if not idxs_corto:
+                    break
+                min_c, max_c = min(idxs_corto), max(idxs_corto)
+                cand_slots_corto = []
+                for i in range(min_c, max_c + 1):
+                    if i not in idxs_corto:
+                        cand_slots_corto.append(i)
+                if max_c + 1 < len(BLOQUES_DIURNOS):
+                    if not (dia_corto == "Viernes" and max_c + 1 >= 6):
+                        cand_slots_corto.append(max_c + 1)
+                if min_c - 1 >= 0:
+                    cand_slots_corto.append(min_c - 1)
+
+                slot_elegido = None
+                for idx_s in cand_slots_corto:
+                    b_nom = BLOQUES_DIURNOS[idx_s]
+                    if any(x.dia == dia_corto and x.bloque == b_nom for x in horarios_prof):
+                        continue
+                    if any(dia_corto == d_exc and (b_nom.startswith(b_exc + " ") or b_nom.startswith(b_exc + "(") or b_nom.split("(")[0].strip() == b_exc) for (d_exc, b_exc) in bloques_excluidos):
+                        continue
+                    slot_elegido = b_nom
+                    break
+
+                if not slot_elegido:
+                    break
+
+                ant_dia, ant_blq = blq_donante.dia, blq_donante.bloque
+                blq_donante.dia = dia_corto
+                blq_donante.bloque = slot_elegido
+                dias_ocupados[dia_donante].remove(blq_donante)
+                dias_ocupados[dia_corto].append(blq_donante)
+                cambios.append(f"Se transfirió '{blq_donante.titulo}' de {ant_dia} a {dia_corto} {slot_elegido.split('(')[0].strip()} para consolidar jornada de 4+ bloques.")
+
         if cambios:
             self.db.commit()
 
@@ -1093,32 +1170,44 @@ class TimetableSolverService:
             or getattr(p, "jornada_laboral", "") in ("VESPERTINA", "TARDE")
         }
 
-        # 1. Ubicación preferida y bloques dobles consecutivos para Bandas Electivas
+        # 1. Ubicación preferida para Bandas Electivas (PRIMERA_HORA, ULTIMA_HORA, LIBRE)
         for bnd in bandas_electivas:
             banda_tiene_prof_tarde = any(it.profesor_id in profs_ingreso_tardio_ids for it in bnd.items)
 
             for d in self.dias:
-                for b in self.bloques_diurnos:
-                    var = Z_banda[(bnd.id, d, b)]
-                    es_primera_hora = ("Bloque 1" in b or "Bloque 2" in b)
-                    es_ultima_hora = ("Bloque 7" in b or "Bloque 8" in b or "Bloque 9" in b)
+                bloques_permitidos_banda = BLOQUES_MANANA if d == "Viernes" else BLOQUES_COMPLETA
+                pares_validos_dia = [
+                    (idx, p)
+                    for idx, p in enumerate(pares_consecutivos_base)
+                    if p[0] in bloques_permitidos_banda and p[1] in bloques_permitidos_banda
+                ]
+
+                for p_idx, (b1, b2) in pares_validos_dia:
+                    if (bnd.id, d, p_idx) not in W_par_banda:
+                        continue
+                    v_par = W_par_banda[(bnd.id, d, p_idx)]
+
+                    es_primera_hora_par = (p_idx == 0)  # Bloque 1 y Bloque 2 (08:00 - 09:30)
+                    es_ultima_hora_par = (p_idx in (3, 4)) if d != "Viernes" else (p_idx == 2)  # Bloque 7/8/9 o Bloque 5/6 en Viernes
 
                     if banda_tiene_prof_tarde:
-                        # Si la banda incluye a un docente EPJA o de tarde, ubicarla en la tarde para conectar con su turno
-                        if es_ultima_hora:
-                            recompensas.append(var * 35)
-                        elif es_primera_hora:
-                            penalizaciones.append(var * 80)
+                        if es_ultima_hora_par:
+                            recompensas.append(v_par * 8000)
+                        elif es_primera_hora_par:
+                            penalizaciones.append(v_par * 12000)
                     elif bnd.preferencia_horario == "PRIMERA_HORA":
-                        if es_primera_hora:
-                            recompensas.append(var * 10)
+                        if es_primera_hora_par:
+                            recompensas.append(v_par * 20000)
                         else:
-                            penalizaciones.append(var * 5)
+                            penalizaciones.append(v_par * 15000)
                     elif bnd.preferencia_horario == "ULTIMA_HORA":
-                        if es_ultima_hora:
-                            recompensas.append(var * 10)
+                        if es_ultima_hora_par:
+                            recompensas.append(v_par * 20000)
+                        elif es_primera_hora_par:
+                            penalizaciones.append(v_par * 20000)
                         else:
-                            penalizaciones.append(var * 5)
+                            penalizaciones.append(v_par * 8000)
+                    # Si bnd.preferencia_horario == "LIBRE", no se penaliza ni premia para que use los bloques intermedios libremente
 
 
         # 1.1 Confort docente: Compactación de clases continuas por día y entrada tardía
@@ -1166,8 +1255,8 @@ class TimetableSolverService:
                             model.Add(es_hueco >= tiene_prev + tiene_post - 1)
                         penalizaciones.append(es_hueco * 8000)
 
-                # Concentración de jornada: evitar que el docente asista solo por 1 o 2 bloques
-                # Premiar días libres completos y penalizar días con menos de 3 bloques cuando asiste
+                # Concentración de jornada docente: evitar terminantemente días con solo 1, 2 o 3 bloques
+                # Fuerte incentivo a jornadas consolidadas (>= 4 bloques) o días libres completos (0 bloques)
                 vars_doc_dia = [v for (b, v) in act_vars_dia if v is not None]
                 if vars_doc_dia:
                     total_dia = sum(vars_doc_dia)
@@ -1175,14 +1264,14 @@ class TimetableSolverService:
                     model.Add(total_dia >= 1).OnlyEnforceIf(dia_activo)
                     model.Add(total_dia == 0).OnlyEnforceIf(dia_activo.Not())
 
-                    # Recompensa por día libre completo
-                    recompensas.append(dia_activo.Not() * 150)
+                    # Recompensa muy alta por día libre completo (0 bloques)
+                    recompensas.append(dia_activo.Not() * 25000)
 
-                    # Penalizar días con solo 1 o 2 bloques si el docente asiste
-                    falta_para_tres = model.NewIntVar(0, 2, f"falta_3_p{p.id}_{d}")
-                    model.Add(falta_para_tres >= 3 - total_dia).OnlyEnforceIf(dia_activo)
-                    model.Add(falta_para_tres == 0).OnlyEnforceIf(dia_activo.Not())
-                    penalizaciones.append(falta_para_tres * 80)
+                    # Penalización severa para días con 1, 2 o 3 bloques cuando el docente asiste (meta: mínimo 4 bloques)
+                    falta_para_cuatro = model.NewIntVar(0, 3, f"falta_4_p{p.id}_{d}")
+                    model.Add(falta_para_cuatro >= 4 - total_dia).OnlyEnforceIf(dia_activo)
+                    model.Add(falta_para_cuatro == 0).OnlyEnforceIf(dia_activo.Not())
+                    penalizaciones.append(falta_para_cuatro * 15000)
 
         # Bono estratégico Martes Tarde: Consolidar jornada hacia el Consejo de Profesores (16:30 - 18:30)
         # Como toda la planta de Básica y Media asiste al Consejo, premiar que tengan clases continuas en la tarde
@@ -1541,14 +1630,16 @@ class TimetableSolverService:
                         min_i, max_i = min(idxs), max(idxs)
                         b_idx = BLOQUES_DIURNOS.index(b_s)
                         if min_i < b_idx < max_i:
-                            score += 10000  # ¡Cierra ventana interna existente de este profesor!
+                            score += 20000  # Cierra ventana interna existente de este profesor
                         elif b_idx == min_i - 1 or b_idx == max_i + 1:
-                            score += 6000  # Adyacente continuo (sin ventana)
+                            score += 8000  # Adyacente continuo (sin ventana)
+                            if len(acts_m) >= 3:
+                                score += 5000  # Ayuda a consolidar jornada sólida de 4+ bloques
                         else:
                             dist = (b_idx - max_i) if b_idx > max_i else (min_i - b_idx)
-                            score -= 12000 + dist * 3000  # ¡Prohibir severamente crear ventanas de espera!
+                            score -= 25000 + dist * 5000  # Prohibir severamente crear ventanas de espera
                     else:
-                        score -= 2000  # Evita hacer venir al docente en un día libre
+                        score -= 60000  # TERMINANTEMENTE PROHIBIDO hacer venir al docente en un día libre (crearía un día de solo 1 bloque)
                 return score
 
             slots_ordenados_colab = sorted(slots_candidatos_colab, key=get_colab_slot_score, reverse=True)
@@ -1721,39 +1812,40 @@ class TimetableSolverService:
 
                             if min_idx < idx < max_idx:
                                 # ¡MÁXIMA PRIORIDAD: Cierra una ventana existente!
-                                score += 20000
+                                score += 50000
                             elif idx == min_idx - 1 or idx == max_idx + 1:
                                 # ¡Adyacente continuo! No crea ventana
-                                score += 5000
-                                # Bono de consolidación: Si el profesor tiene 2 o 3 bloques en este día,
-                                # colocar sus horas no lectivas aquí convierte el día en una jornada productiva sólida (4+ bloques),
-                                # evitando que tenga que venir al colegio por pocas clases
-                                if len(idxs_ocupados) in (2, 3):
-                                    score += 4500
+                                score += 10000
+                                # Bono crítico de consolidación: Si el profesor tiene 1, 2 o 3 bloques en este día,
+                                # colocar sus horas no lectivas aquí convierte el día en una jornada sólida de 4+ bloques,
+                                # evitando terminantemente que asista por pocas horas
+                                if len(idxs_ocupados) in (1, 2, 3):
+                                    score += 35000
+                                elif len(idxs_ocupados) >= 4:
+                                    score += 5000
                             elif idx < min_idx:
                                 dist = min_idx - idx
-                                score -= 5000 + dist * 1000  # Penalizar severamente crear ventanas antes
+                                score -= 15000 + dist * 2000  # Penalizar severamente crear ventanas antes
                             elif idx > max_idx:
                                 dist = idx - max_idx
-                                score -= 5000 + dist * 1000  # Penalizar severamente crear ventanas después
+                                score -= 15000 + dist * 2000  # Penalizar severamente crear ventanas después
 
                             # Blindaje Viernes Tarde: Estudiantes se retiran a las 13:00 / 13:10.
                             # Evita retener a los docentes innecesariamente un viernes en la tarde
                             if d == "Viernes" and idx >= 6 and max_idx < 6:
-                                score -= 12000
+                                score -= 25000
 
                             # Bono estratégico Martes Tarde: Conectar en jornada continua hacia el Consejo (16:30)
                             es_parv = any(k in p.nombre.lower() for k in ("rossie", "romina", "lemus", "dunn"))
                             if d == "Martes" and not es_parv and not es_tarde:
                                 if idx == max_idx + 1 and idx <= 8:
-                                    score += 12000  # ¡Extiende la jornada continua directamente hacia el Consejo!
+                                    score += 15000  # ¡Extiende la jornada continua directamente hacia el Consejo!
                                 elif idx in (6, 7, 8):
                                     score += 8500
                         else:
                             # Día sin clases: PROTEGER EL DÍA LIBRE COMPLETO DEL PROFESOR.
-                            # Evita que el profesor deba asistir al colegio un día en que no tiene clases de aula,
-                            # a menos que todos sus días con clases estén completamente saturados.
-                            score -= 20000
+                            # Prohibir terminantemente que el profesor deba asistir al colegio un día en que no tiene clases de aula
+                            score -= 80000
 
                         if score > mejor_score:
                             mejor_score = score

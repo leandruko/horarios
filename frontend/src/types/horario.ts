@@ -133,6 +133,8 @@ export interface HorarioItemDetallado {
   grupo_colaborativo_id?: number | null;
   dia: string;
   bloque: string;
+  posicion_anterior_dia?: string | null;
+  posicion_anterior_bloque?: string | null;
   tipo_actividad: TipoActividadHorario;
   titulo: string;
   sala?: string | null;

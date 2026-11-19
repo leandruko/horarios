@@ -128,6 +128,16 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   });
   const [ejecutandoMovimiento, setEjecutandoMovimiento] = useState<boolean>(false);
 
+  // Estados para Gestionar / Deshacer / Reacomodar o Eliminar Bloques
+  const [modalGestionarQuitar, setModalGestionarQuitar] = useState<{
+    isOpen: boolean;
+    item: HorarioItemDetallado | null;
+  }>({
+    isOpen: false,
+    item: null,
+  });
+  const [ejecutandoAccionBloque, setEjecutandoAccionBloque] = useState<boolean>(false);
+
   const handleAbrirModalAsignar = (dia: string, bloque: string) => {
     // Buscar docentes ocupados en este bloque para priorizar un docente libre
     const ocupadosEnSlot = new Set<number>();
@@ -225,12 +235,72 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     }
   };
 
-  const handleEliminarBloque = async (horarioId: number, e: React.MouseEvent) => {
+  const handleAbrirGestionarQuitar = (item: HorarioItemDetallado, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm('¿Seguro que deseas eliminar este bloque asignado?')) return;
-    const toastId = toast.loading('Eliminando bloque...');
+    setModalGestionarQuitar({
+      isOpen: true,
+      item,
+    });
+  };
+
+  const handleRevertirBloque = async (item: HorarioItemDetallado, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const posStr = item.posicion_anterior_dia
+      ? `${item.posicion_anterior_dia} ${item.posicion_anterior_bloque ? item.posicion_anterior_bloque.split('(')[0].trim() : ''}`
+      : 'su posición previa';
+    const toastId = toast.loading(`Restaurando bloque a ${posStr}...`);
     try {
-      const res = await fetch(`${apiBaseUrl}/horarios/${horarioId}`, {
+      setEjecutandoAccionBloque(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/revertir-bloque`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ horario_id: item.id }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Error al revertir el bloque.');
+      }
+      const dataRes = await res.json();
+      toast.success(dataRes.message || 'Bloque restaurado a su posición previa', { id: toastId, duration: 4500 });
+      setModalGestionarQuitar({ isOpen: false, item: null });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al revertir bloque', { id: toastId });
+    } finally {
+      setEjecutandoAccionBloque(false);
+    }
+  };
+
+  const handleReacomodarBloque = async (item: HorarioItemDetallado, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const toastId = toast.loading('Buscando un espacio libre disponible para reacomodar...');
+    try {
+      setEjecutandoAccionBloque(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/reacomodar-bloque`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ horario_id: item.id }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Error al reacomodar bloque.');
+      }
+      const dataRes = await res.json();
+      toast.success(dataRes.message || 'Bloque reubicado en un espacio disponible', { id: toastId, duration: 5000 });
+      setModalGestionarQuitar({ isOpen: false, item: null });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al reacomodar bloque', { id: toastId });
+    } finally {
+      setEjecutandoAccionBloque(false);
+    }
+  };
+
+  const handleEliminarDefinitivo = async (item: HorarioItemDetallado) => {
+    const toastId = toast.loading('Eliminando bloque definitivamente del horario...');
+    try {
+      setEjecutandoAccionBloque(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/${item.id}`, {
         method: 'DELETE',
       });
       if (!res.ok) {
@@ -238,9 +308,12 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         throw new Error(errJson.detail || 'Error al eliminar el bloque.');
       }
       toast.success('Bloque eliminado del horario', { id: toastId });
+      setModalGestionarQuitar({ isOpen: false, item: null });
       if (onRecargar) await onRecargar();
     } catch (err: any) {
       toast.error(err.message || 'Error al eliminar bloque', { id: toastId });
+    } finally {
+      setEjecutandoAccionBloque(false);
     }
   };
 
@@ -535,18 +608,48 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       const cur = cursosDisponibles.find((c) => c.id === Number(cursoFiltro));
       const nom = cur?.nombre.toLowerCase() || '';
       const niv = cur?.nivel;
+
       if (niv === 'EPJA') return BLOQUES_EPJA;
-      if (nom.includes('pre-kínder') || nom.includes('prekinder')) return BLOQUES_DIURNOS.slice(6, 10);
-      if (nom.includes('kínder') || nom.includes('kinder') || nom.includes('1°') || nom.includes('2°')) return BLOQUES_DIURNOS.slice(0, 6);
-      if (niv === 'Basica') return BLOQUES_DIURNOS.slice(0, 8);
-      return BLOQUES_DIURNOS.slice(0, 9);
+
+      if (niv === 'Parvularia') {
+        if (nom.includes('pre')) return BLOQUES_DIURNOS.slice(6, 10);
+        return BLOQUES_DIURNOS.slice(0, 6);
+      }
+
+      // Base según nivel del curso
+      let maxBloqueIndex = 8; // Media por defecto: Bloques 1 a 9 (index 0..8, hasta las 16:10)
+      if (niv === 'Basica') {
+        if (nom.startsWith('1°') || nom.startsWith('2°')) {
+          maxBloqueIndex = 5; // 1° y 2° Básico: hasta Bloque 6 (13:10) por defecto
+        } else {
+          maxBloqueIndex = 7; // 3° a 8° Básico: hasta Bloque 8 (15:25)
+        }
+      } else if (niv === 'Media') {
+        maxBloqueIndex = 8; // 1° a 4° Medio: siempre hasta Bloque 9 (16:10)
+      }
+
+      // REGLA DE SEGURIDAD DINÁMICA: Si el curso tiene clases asignadas en bloques posteriores,
+      // expandir automáticamente la grilla para que NINGUNA clase quede jamás oculta
+      if (data?.horarios && cur?.id) {
+        const idCur = cur.id;
+        data.horarios.forEach((h) => {
+          if (h.curso_id === idCur || (h.cursos_ids && h.cursos_ids.includes(idCur))) {
+            const idx = BLOQUES_DIURNOS.indexOf(h.bloque);
+            if (idx > maxBloqueIndex) {
+              maxBloqueIndex = idx;
+            }
+          }
+        });
+      }
+
+      return BLOQUES_DIURNOS.slice(0, maxBloqueIndex + 1);
     }
 
     if (jornadaFiltro === 'manana') return BLOQUES_DIURNOS.slice(0, 6);
     if (jornadaFiltro === 'tarde') return [...BLOQUES_DIURNOS.slice(6, 10), BLOQUE_CONSEJO_PARVULARIA, BLOQUE_CONSEJO_PROFESORES];
     if (jornadaFiltro === 'epja') return BLOQUES_EPJA;
     return BLOQUES_ORDENADOS;
-  }, [jornadaFiltro, cursoFiltro, cursosDisponibles]);
+  }, [jornadaFiltro, cursoFiltro, cursosDisponibles, data?.horarios]);
 
   // Indexación de celdas matriciales [dia][bloque]
   const matrizHorario = useMemo(() => {
@@ -913,8 +1016,17 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         }
       } else if (niv === 'Basica') {
         if (nom.startsWith('1°') || nom.startsWith('2°')) {
-          bloquesCurso = BLOQUES_DIURNOS.slice(0, 6);
-          infoSalida = 'Lun a Jue: 08:00 - 13:10 | Viernes: 08:00 - 13:00';
+          const tieneTarde = data?.horarios?.some(
+            (h) => (h.curso_id === cursoInfo.id || h.cursos_ids?.includes(cursoInfo.id)) &&
+                   ['Bloque 7', 'Bloque 8', 'Bloque 9'].some((b) => h.bloque.includes(b))
+          );
+          if (tieneTarde) {
+            bloquesCurso = BLOQUES_DIURNOS.slice(0, 8);
+            infoSalida = 'Lun a Jue: 08:00 - 15:25 | Viernes: 08:00 - 13:00';
+          } else {
+            bloquesCurso = BLOQUES_DIURNOS.slice(0, 6);
+            infoSalida = 'Lun a Jue: 08:00 - 13:10 | Viernes: 08:00 - 13:00';
+          }
         } else {
           bloquesCurso = BLOQUES_DIURNOS.slice(0, 8);
           infoSalida = 'Lun a Jue: 08:00 - 15:25 | Viernes: 08:00 - 13:00';
@@ -1289,6 +1401,16 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     }
     return (
       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+        {item.posicion_anterior_dia && (
+          <button
+            type="button"
+            onClick={(e) => handleRevertirBloque(item, e)}
+            className="text-amber-800 hover:text-amber-950 hover:bg-amber-100 rounded font-bold text-[10px] px-1.5 py-0.5 transition cursor-pointer border border-amber-300 bg-amber-50 shadow-2xs flex items-center gap-0.5"
+            title={`Deshacer movimiento (volver a ${item.posicion_anterior_dia} ${item.posicion_anterior_bloque ? item.posicion_anterior_bloque.split('(')[0].trim() : ''})`}
+          >
+            ↩ Deshacer
+          </button>
+        )}
         <button
           type="button"
           onClick={(e) => {
@@ -1302,9 +1424,9 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         </button>
         <button
           type="button"
-          onClick={(e) => handleEliminarBloque(item.id, e)}
+          onClick={(e) => handleAbrirGestionarQuitar(item, e)}
           className="text-slate-400 hover:text-rose-600 font-bold text-xs p-0.5 cursor-pointer ml-0.5"
-          title="Eliminar este bloque del horario"
+          title="Quitar, reacomodar o eliminar este bloque"
         >
           ✕
         </button>
@@ -1756,98 +1878,106 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           </div>
         </div>
 
-        {/* Fila Intermedia: Barra de Herramientas Oficiales y Documentos */}
-        <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Botón Imprimir Horarios */}
-            <button
-              onClick={() => setMostrarModalImpresion(true)}
-              disabled={!data?.horarios || data.horarios.length === 0}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
-              title="Abrir centro de impresión selectiva por curso o por docente"
-            >
-              Imprimir Horarios...
-            </button>
-
-            {/* Botón Exportar Excel */}
-            <button
-              onClick={handleDescargarExcel}
-              disabled={descargandoExcel || !data?.horarios || data.horarios.length === 0}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-emerald-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
-              title="Descargar libro Excel institucional con todas las grillas de cursos, profesores, sábana general y Ley 20.903"
-            >
-              {descargandoExcel ? 'Generando Excel...' : 'Exportar a Excel (.xlsx)'}
-            </button>
-
-            {/* Botón Versiones de Horario */}
-            <button
-              onClick={() => setMostrarModalPerfiles(true)}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-indigo-800 bg-white hover:bg-indigo-50 border border-indigo-300 rounded-lg shadow-sm transition-all cursor-pointer"
-              title="Guardar versiones, rotar horarios o restaurar escenarios anteriores"
-            >
-              Versiones de Horario
-            </button>
-
-            {/* Botón Reemplazos y Licencias Médicas */}
-            <button
-              onClick={() => {
-                setProfesorReemplazoId(profesorFiltro !== 'todos' ? Number(profesorFiltro) : null);
-                setMostrarModalReemplazo(true);
-              }}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg shadow-sm transition-all cursor-pointer"
-              title="Generar y adaptar horario para docente reemplazante a partir de una licencia médica"
-            >
-              Reemplazos / Licencias
-            </button>
-
-            {/* Auditoría de Confort */}
-            {onVerAuditoriaVentanas && (
+        {/* Fila Intermedia: Barra de Herramientas Organizada Jerárquicamente */}
+        <div className="pt-4 border-t border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+            {/* GRUPO 1: Salidas y Documentos Oficiales (Nivel 1 de Entrega UTP) */}
+            <div className="flex items-center bg-slate-50 p-1 rounded-xl border border-slate-200 shadow-2xs gap-1">
               <button
-                onClick={onVerAuditoriaVentanas}
+                onClick={() => setMostrarModalImpresion(true)}
                 disabled={!data?.horarios || data.horarios.length === 0}
-                className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-amber-900 bg-white hover:bg-amber-50 border border-amber-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
-                title="Auditoría de confort de docentes y compactación de ventanas"
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-800 hover:text-slate-950 bg-white hover:bg-slate-100 rounded-lg border border-slate-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
+                title="Centro de impresión selectiva por curso, libro de clases o docente"
               >
-                Confort & Ventanas
+                <span>🖨️</span>
+                <span>Imprimir Horarios</span>
               </button>
-            )}
-
-            {/* Consolidación de Días Libres */}
-            <button
-              onClick={handleConsolidarDiasLibres}
-              disabled={!data?.horarios || data.horarios.length === 0}
-              className="flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg shadow-sm transition-all cursor-pointer disabled:opacity-40"
-              title="Reubica automáticamente horas no lectivas aisladas para liberar días completos a los docentes"
-            >
-              <span>Consolidar Días Libres</span>
-              <span className="px-1.5 py-0.5 bg-emerald-200/80 text-emerald-950 rounded-full text-[10px] font-bold">
-                Auto
-              </span>
-            </button>
-
-            {/* Centro de Recomendaciones */}
-            {onVerRecomendaciones && (
               <button
-                onClick={onVerRecomendaciones}
-                className="flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-violet-900 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded-lg shadow-sm transition-all cursor-pointer"
-                title="Centro de Recomendaciones y Diagnóstico de Rendimiento"
+                onClick={handleDescargarExcel}
+                disabled={descargandoExcel || !data?.horarios || data.horarios.length === 0}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-emerald-800 hover:text-emerald-950 bg-white hover:bg-emerald-50 rounded-lg border border-emerald-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
+                title="Descargar libro Excel institucional con todas las grillas de cursos, profesores, sábana general y Ley 20.903"
               >
-                <span>Recomendaciones</span>
-                <span className="px-1.5 py-0.5 bg-violet-200/80 text-violet-900 rounded-full text-[10px] font-bold">
-                  IA
+                <span>📊</span>
+                <span>{descargandoExcel ? 'Generando...' : 'Exportar Excel'}</span>
+              </button>
+            </div>
+
+            {/* GRUPO 2: Gestión Táctica y Ajustes de Horario (Nivel 2 de Gestión UTP) */}
+            <div className="flex items-center bg-slate-50 p-1 rounded-xl border border-slate-200 shadow-2xs gap-1">
+              <button
+                onClick={() => {
+                  setProfesorReemplazoId(profesorFiltro !== 'todos' ? Number(profesorFiltro) : null);
+                  setMostrarModalReemplazo(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-white hover:bg-amber-50 rounded-lg border border-amber-200 shadow-2xs transition-all cursor-pointer"
+                title="Generar y adaptar horario para docente reemplazante a partir de una licencia médica"
+              >
+                <span>👥</span>
+                <span>Reemplazos / Licencias</span>
+              </button>
+              <button
+                onClick={handleConsolidarDiasLibres}
+                disabled={!data?.horarios || data.horarios.length === 0}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-emerald-900 bg-white hover:bg-emerald-50 rounded-lg border border-emerald-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
+                title="Reubica automáticamente horas no lectivas aisladas para liberar días completos a los docentes"
+              >
+                <span>🗓️</span>
+                <span>Consolidar Días Libres</span>
+                <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-900 rounded-full text-[9px] font-extrabold">
+                  Auto
                 </span>
               </button>
+              <button
+                onClick={() => setMostrarModalPerfiles(true)}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-900 bg-white hover:bg-indigo-50 rounded-lg border border-indigo-200 shadow-2xs transition-all cursor-pointer"
+                title="Guardar versiones, rotar horarios o restaurar escenarios anteriores"
+              >
+                <span>💾</span>
+                <span>Versiones</span>
+              </button>
+            </div>
+
+            {/* GRUPO 3: Diagnóstico y Calidad Docente (Nivel 3 de Auditoría) */}
+            {(onVerAuditoriaVentanas || onVerRecomendaciones) && (
+              <div className="flex items-center bg-slate-50 p-1 rounded-xl border border-slate-200 shadow-2xs gap-1">
+                {onVerAuditoriaVentanas && (
+                  <button
+                    onClick={onVerAuditoriaVentanas}
+                    disabled={!data?.horarios || data.horarios.length === 0}
+                    className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-white hover:bg-amber-50 rounded-lg border border-amber-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
+                    title="Auditoría de confort de docentes y compactación de ventanas"
+                  >
+                    <span>☕</span>
+                    <span>Confort Docente</span>
+                  </button>
+                )}
+                {onVerRecomendaciones && (
+                  <button
+                    onClick={onVerRecomendaciones}
+                    className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-violet-900 bg-white hover:bg-violet-50 rounded-lg border border-violet-200 shadow-2xs transition-all cursor-pointer"
+                    title="Centro de Recomendaciones y Diagnóstico de Rendimiento"
+                  >
+                    <span>✨</span>
+                    <span>Recomendaciones</span>
+                    <span className="px-1 py-0.2 bg-violet-100 text-violet-900 rounded-full text-[9px] font-extrabold">
+                      IA
+                    </span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
-          {/* Botón Cargar Demo */}
+          {/* Botón Secundario Utilidad / Demo */}
           {onSeedDemo && (
             <button
               onClick={onSeedDemo}
               disabled={isLoading}
-              className="px-4 py-2.5 text-sm font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 rounded-lg border border-slate-200 transition-colors disabled:opacity-40 cursor-pointer"
+              className="px-3.5 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl border border-slate-200 transition-colors disabled:opacity-40 cursor-pointer self-start xl:self-center shrink-0"
+              title="Restablecer datos de prueba del colegio demo"
             >
-              Recargar Demo
+              🔄 Recargar Demo
             </button>
           )}
         </div>
@@ -3019,6 +3149,154 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para Gestionar / Deshacer / Reacomodar o Eliminar Bloque */}
+      {modalGestionarQuitar.isOpen && modalGestionarQuitar.item && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xl">⚙️</span>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">
+                    Gestionar Bloque del Horario
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Opciones para quitar, reacomodar o deshacer movimiento
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalGestionarQuitar({ isOpen: false, item: null })}
+                className="text-slate-400 hover:text-slate-600 font-bold text-lg p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Ficha del bloque */}
+            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1.5">
+              <div className="flex items-center justify-between">
+                <strong className="text-slate-900 text-sm">
+                  {modalGestionarQuitar.item.asignatura || modalGestionarQuitar.item.titulo}
+                </strong>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                  {modalGestionarQuitar.item.tipo_actividad}
+                </span>
+              </div>
+              <div className="text-slate-600 text-[11px] flex flex-wrap gap-2">
+                <span>👤 {modalGestionarQuitar.item.profesor_regular_nombre || modalGestionarQuitar.item.profesor_pie_nombre || 'Docente'}</span>
+                {modalGestionarQuitar.item.curso_nombre && <span>• 🎓 {modalGestionarQuitar.item.curso_nombre}</span>}
+              </div>
+              <div className="text-slate-700 text-[11px] font-medium pt-1 border-t border-slate-200/60 flex items-center justify-between">
+                <span>📍 Posición actual: <strong>{modalGestionarQuitar.item.dia} • {modalGestionarQuitar.item.bloque}</strong></span>
+              </div>
+            </div>
+
+            {/* Si fue movido: aviso de posición anterior */}
+            {modalGestionarQuitar.item.posicion_anterior_dia && (
+              <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-950 text-xs flex items-start gap-2.5 shadow-2xs">
+                <span className="text-base">↩️</span>
+                <div>
+                  <strong className="font-bold">Este bloque fue movido previamente:</strong>
+                  <p className="text-[11px] text-amber-900 mt-0.5">
+                    Estaba asignado en <strong>{modalGestionarQuitar.item.posicion_anterior_dia} ({modalGestionarQuitar.item.posicion_anterior_bloque ? modalGestionarQuitar.item.posicion_anterior_bloque.split('(')[0].trim() : ''})</strong>.
+                    Puedes restaurarlo a esa posición con un solo clic.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Si es una clase curricular: advertencia */}
+            {(modalGestionarQuitar.item.carga_academica_id || ['CLASE_REGULAR', 'ELECTIVO', 'CO_DOCENCIA', 'AULA_RECURSOS'].includes(modalGestionarQuitar.item.tipo_actividad)) && (
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-950 text-xs flex items-start gap-2.5 shadow-2xs">
+                <span className="text-base">📚</span>
+                <div>
+                  <strong className="font-bold">Clase del Plan Curricular Oficial:</strong>
+                  <p className="text-[11px] text-blue-900 mt-0.5">
+                    Este bloque cuenta para el total de horas pedagógicas del curso. Si se elimina definitivamente, el curso quedará con un déficit horario. Te recomendamos <strong>reacomodarlo</strong> o <strong>revertirlo</strong>.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Opciones de Acción */}
+            <div className="space-y-2 pt-1">
+              {/* Opción 1: Revertir si fue movido */}
+              {modalGestionarQuitar.item.posicion_anterior_dia && (
+                <button
+                  type="button"
+                  disabled={ejecutandoAccionBloque}
+                  onClick={() => handleRevertirBloque(modalGestionarQuitar.item!)}
+                  className="w-full text-left p-3 rounded-xl border border-amber-300 bg-amber-50/70 hover:bg-amber-100/80 transition flex items-center justify-between group cursor-pointer disabled:opacity-50"
+                >
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                      <span>↩️</span> Deshacer movimiento y volver a posición previa
+                    </span>
+                    <p className="text-[11px] text-amber-800">
+                      Regresar a <strong>{modalGestionarQuitar.item.posicion_anterior_dia} {modalGestionarQuitar.item.posicion_anterior_bloque ? modalGestionarQuitar.item.posicion_anterior_bloque.split('(')[0].trim() : ''}</strong>
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold text-amber-900 group-hover:translate-x-0.5 transition-transform">→</span>
+                </button>
+              )}
+
+              {/* Opción 2: Reacomodar automáticamente */}
+              <button
+                type="button"
+                disabled={ejecutandoAccionBloque}
+                onClick={() => handleReacomodarBloque(modalGestionarQuitar.item!)}
+                className="w-full text-left p-3 rounded-xl border border-indigo-200 bg-indigo-50/60 hover:bg-indigo-100/70 transition flex items-center justify-between group cursor-pointer disabled:opacity-50"
+              >
+                <div className="space-y-0.5">
+                  <span className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
+                    <span>🔄</span> Reacomodar en otro bloque libre disponible
+                  </span>
+                  <p className="text-[11px] text-indigo-700">
+                    El sistema buscará automáticamente el mejor casillero libre de la semana sin choques
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-indigo-900 group-hover:translate-x-0.5 transition-transform">→</span>
+              </button>
+
+              {/* Opción 3: Eliminar definitivamente */}
+              <button
+                type="button"
+                disabled={ejecutandoAccionBloque}
+                onClick={() => {
+                  if (window.confirm('¿Seguro que deseas eliminar definitivamente este bloque del horario?')) {
+                    handleEliminarDefinitivo(modalGestionarQuitar.item!);
+                  }
+                }}
+                className="w-full text-left p-3 rounded-xl border border-rose-200 bg-rose-50/50 hover:bg-rose-100/70 transition flex items-center justify-between group cursor-pointer disabled:opacity-50"
+              >
+                <div className="space-y-0.5">
+                  <span className="text-xs font-black text-rose-900 flex items-center gap-1.5">
+                    <span>🗑️</span> Eliminar definitivamente del horario
+                  </span>
+                  <p className="text-[11px] text-rose-700">
+                    Borra este bloque por completo (no recomendado para asignaturas curriculares)
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-rose-800 group-hover:translate-x-0.5 transition-transform">→</span>
+              </button>
+            </div>
+
+            {/* Footer */}
+            <div className="pt-2 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setModalGestionarQuitar({ isOpen: false, item: null })}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 transition cursor-pointer"
+              >
+                Cancelar
+              </button>
             </div>
           </div>
         </div>

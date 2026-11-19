@@ -784,51 +784,62 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              onClick={handleCompletarJec}
-              disabled={isLoading || cargandoDatos}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-emerald-800 bg-white hover:bg-emerald-50 rounded-lg border border-emerald-300 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-              title="Completa las cargas horarias de cada curso con talleres JEC hasta la salida oficial"
-            >
-              <span>Llenar Horas JEC hasta Salida</span>
-            </button>
+          <div className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center gap-3">
+            {/* GRUPO PRINCIPAL: Motor de Resolución y Optimización */}
+            <div className="flex flex-wrap items-center bg-slate-50 p-1.5 rounded-xl border border-slate-200 shadow-2xs gap-1.5">
+              <button
+                onClick={handleAutoConfigurarLocal}
+                disabled={isLoading || cargandoDatos || autoconfigurando}
+                className="flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                title="Equilibra horas docentes, completa cargas JEC, resuelve horario y compacta ventanas a 0 en 1 solo paso"
+              >
+                <span>⚡</span>
+                <span>{autoconfigurando ? 'Autoconfigurando...' : 'Auto-Configurar y Generar'}</span>
+              </button>
 
-            <button
-              onClick={onSeedDemo}
-              disabled={isLoading || cargandoDatos}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-300 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-              title="Carga una institución completa chilena: Básica, Media, EPJA, electivos y equipo colaborativo"
-            >
-              <span>Cargar Colegio Demo</span>
-            </button>
+              <button
+                onClick={onGenerarHorarioProfundo || onGenerarHorarioYVer}
+                disabled={isLoading || cargandoDatos}
+                className="flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                title="Exploración profunda de 60 segundos con 8 hilos en paralelo: evalúa miles de combinaciones para compactar al máximo y minimizar ventanas"
+              >
+                <span>🚀</span>
+                <span>{isLoading ? 'Optimizando...' : 'Optimización Profunda (1 min)'}</span>
+              </button>
 
-            <button
-              onClick={handleAutoConfigurarLocal}
-              disabled={isLoading || cargandoDatos || autoconfigurando}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-              title="Equilibra horas docentes, completa cargas JEC, resuelve horario y compacta ventanas a 0 en 1 solo paso"
-            >
-              <span>{autoconfigurando ? 'Autoconfigurando...' : 'Auto-Configurar y Generar'}</span>
-            </button>
+              <button
+                onClick={onGenerarHorarioYVer}
+                disabled={isLoading || cargandoDatos || autoconfigurando}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 rounded-lg shadow-2xs transition-all disabled:opacity-50 cursor-pointer"
+                title="Generación estándar rápida evaluando combinaciones en ~35 segundos"
+              >
+                <span>⏱️</span>
+                <span>Resolver Rápido</span>
+              </button>
+            </div>
 
-            <button
-              onClick={onGenerarHorarioYVer}
-              disabled={isLoading || cargandoDatos || autoconfigurando}
-              className="flex items-center justify-center px-4 py-2.5 text-sm font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-300 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-              title="Generación estándar rápida evaluando combinaciones en ~35 segundos"
-            >
-              <span>Resolver Rápido</span>
-            </button>
+            {/* GRUPO SECUNDARIO: Preparación de Datos y Demo */}
+            <div className="flex flex-wrap items-center bg-slate-50 p-1.5 rounded-xl border border-slate-200 shadow-2xs gap-1.5">
+              <button
+                onClick={handleCompletarJec}
+                disabled={isLoading || cargandoDatos}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold text-emerald-800 bg-white hover:bg-emerald-50 rounded-lg border border-emerald-200 shadow-2xs transition-all disabled:opacity-50 cursor-pointer"
+                title="Completa las cargas horarias de cada curso con talleres JEC hasta la salida oficial"
+              >
+                <span>📚</span>
+                <span>Llenar Horas JEC</span>
+              </button>
 
-            <button
-              onClick={onGenerarHorarioProfundo || onGenerarHorarioYVer}
-              disabled={isLoading || cargandoDatos}
-              className="flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-              title="Exploración profunda de 60 segundos con 8 hilos en paralelo: evalúa miles de combinaciones para compactar al máximo y minimizar ventanas"
-            >
-              <span>{isLoading ? 'Optimizando combinaciones...' : 'Optimización Profunda (1 min)'}</span>
-            </button>
+              <button
+                onClick={onSeedDemo}
+                disabled={isLoading || cargandoDatos}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-white hover:bg-slate-100 rounded-lg border border-slate-200 shadow-2xs transition-all disabled:opacity-50 cursor-pointer"
+                title="Carga una institución completa chilena: Básica, Media, EPJA, electivos y equipo colaborativo"
+              >
+                <span>🏫</span>
+                <span>Cargar Demo</span>
+              </button>
+            </div>
           </div>
         </div>
 

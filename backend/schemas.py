@@ -266,10 +266,20 @@ class IntercambiarBloquesRequest(BaseModel):
     horario_id_2: int
 
 
+class RevertirBloqueRequest(BaseModel):
+    horario_id: int
+
+
+class ReacomodarBloqueRequest(BaseModel):
+    horario_id: int
+
+
 class HorarioDetalladoItem(BaseModel):
     id: int
     dia: str
     bloque: str
+    posicion_anterior_dia: Optional[str] = None
+    posicion_anterior_bloque: Optional[str] = None
     tipo_actividad: TipoActividadHorario
     titulo: str
     sala: Optional[str] = None

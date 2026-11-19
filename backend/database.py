@@ -68,6 +68,17 @@ def ejecutar_migraciones():
                     conn.execute(text("ALTER TABLE cursos ADD COLUMN jornada VARCHAR(20) DEFAULT 'COMPLETA'"))
         except Exception as e:
             print("Migracion cursos advertencia:", e)
+
+        try:
+            res = conn.execute(text("PRAGMA table_info(horarios_generados)")).fetchall()
+            cols_horario = [r[1] for r in res]
+            if cols_horario:
+                if "posicion_anterior_dia" not in cols_horario:
+                    conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN posicion_anterior_dia VARCHAR(20)"))
+                if "posicion_anterior_bloque" not in cols_horario:
+                    conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN posicion_anterior_bloque VARCHAR(50)"))
+        except Exception as e:
+            print("Migracion horarios_generados advertencia:", e)
         conn.commit()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

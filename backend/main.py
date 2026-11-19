@@ -24,7 +24,7 @@ from database import engine, Base, get_db, ejecutar_migraciones
 import models
 import schemas
 from services.solver import TimetableSolverService
-from services.compliance import ComplianceValidatorService
+from services.compliance import ComplianceValidatorService, BLOQUES_DIURNOS_ORDENADOS
 from services.excel_exporter import ExcelExportService
 from services.recommendations import RecommendationsService
 
@@ -1421,6 +1421,8 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
             "grupo_colaborativo_id": h.grupo_colaborativo_id,
             "dia": h.dia,
             "bloque": h.bloque,
+            "posicion_anterior_dia": getattr(h, "posicion_anterior_dia", None),
+            "posicion_anterior_bloque": getattr(h, "posicion_anterior_bloque", None),
             "tipo_actividad": h.tipo_actividad or "CLASE_REGULAR",
             "titulo": h.titulo,
             "sala": h.sala,
@@ -1698,6 +1700,8 @@ def mover_bloque_manual(
         validar_conflicto_curso(item.curso_id, req.nuevo_dia, req.nuevo_bloque, db, excluir_ids=[item.id])
 
     ant_dia, ant_bloque = item.dia, item.bloque
+    item.posicion_anterior_dia = ant_dia
+    item.posicion_anterior_bloque = ant_bloque
     item.dia = req.nuevo_dia
     item.bloque = req.nuevo_bloque
     if req.nueva_sala:
@@ -1710,7 +1714,9 @@ def mover_bloque_manual(
         "message": f"Bloque reubicado exitosamente de {ant_dia} {ant_bloque.split('(')[0].strip()} a {req.nuevo_dia} {req.nuevo_bloque.split('(')[0].strip()}.",
         "id": item.id,
         "dia": item.dia,
-        "bloque": item.bloque
+        "bloque": item.bloque,
+        "posicion_anterior_dia": item.posicion_anterior_dia,
+        "posicion_anterior_bloque": item.posicion_anterior_bloque,
     }
 
 
@@ -1745,7 +1751,12 @@ def intercambiar_bloques_manual(
     if item2.curso_id:
         validar_conflicto_curso(item2.curso_id, dia1, bloque1, db, excluir_ids=excluir_ambos)
 
-    # Aplicar intercambio de coordenadas
+    # Aplicar intercambio de coordenadas y registrar posiciones anteriores
+    item1.posicion_anterior_dia = dia1
+    item1.posicion_anterior_bloque = bloque1
+    item2.posicion_anterior_dia = dia2
+    item2.posicion_anterior_bloque = bloque2
+
     item1.dia = dia2
     item1.bloque = bloque2
     item2.dia = dia1
@@ -1755,6 +1766,150 @@ def intercambiar_bloques_manual(
     return {
         "status": "SUCCESS",
         "message": f"Bloques intercambiados correctamente entre ({dia1} {bloque1.split('(')[0].strip()}) y ({dia2} {bloque2.split('(')[0].strip()})."
+    }
+
+
+@app.post(
+    "/horarios/revertir-bloque",
+    tags=["Motor de Horarios"],
+)
+def revertir_bloque_manual(
+    req: schemas.RevertirBloqueRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Restaura un bloque que fue movido o intercambiado de vuelta a su posición previa original.
+    """
+    item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == req.horario_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Bloque de horario no encontrado.")
+
+    if not item.posicion_anterior_dia or not item.posicion_anterior_bloque:
+        raise HTTPException(
+            status_code=400,
+            detail="Este bloque no tiene una posición anterior guardada para revertir."
+        )
+
+    ant_dia = item.posicion_anterior_dia
+    ant_bloque = item.posicion_anterior_bloque
+
+    # Validar que la posición original esté libre actualmente
+    prof_id = item.profesor_id or item.profesor_pie_id
+    if prof_id:
+        validar_conflicto_profesor(prof_id, ant_dia, ant_bloque, db, excluir_ids=[item.id])
+    if item.curso_id:
+        validar_conflicto_curso(item.curso_id, ant_dia, ant_bloque, db, excluir_ids=[item.id])
+
+    item.dia = ant_dia
+    item.bloque = ant_bloque
+    item.posicion_anterior_dia = None
+    item.posicion_anterior_bloque = None
+    db.commit()
+    db.refresh(item)
+
+    return {
+        "status": "SUCCESS",
+        "message": f"Bloque restaurado con éxito a su posición previa ({ant_dia} {ant_bloque.split('(')[0].strip()}).",
+        "id": item.id,
+        "dia": item.dia,
+        "bloque": item.bloque,
+    }
+
+
+@app.post(
+    "/horarios/reacomodar-bloque",
+    tags=["Motor de Horarios"],
+)
+def reacomodar_bloque_manual(
+    req: schemas.ReacomodarBloqueRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Reubica de forma inteligente un bloque en el mejor espacio disponible de la semana
+    sin generar topes de horario en el profesor ni en el curso.
+    Prioriza devolverlo a su posición anterior si está disponible.
+    """
+    item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == req.horario_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Bloque de horario no encontrado.")
+
+    prof_id = item.profesor_id or item.profesor_pie_id
+    curso_id = item.curso_id
+
+    # 1. Si tiene posición anterior y está libre, devolverlo allí
+    if item.posicion_anterior_dia and item.posicion_anterior_bloque:
+        ant_dia = item.posicion_anterior_dia
+        ant_bloque = item.posicion_anterior_bloque
+        hay_choque = False
+        try:
+            if prof_id:
+                validar_conflicto_profesor(prof_id, ant_dia, ant_bloque, db, excluir_ids=[item.id])
+            if curso_id:
+                validar_conflicto_curso(curso_id, ant_dia, ant_bloque, db, excluir_ids=[item.id])
+        except HTTPException:
+            hay_choque = True
+
+        if not hay_choque:
+            item.dia = ant_dia
+            item.bloque = ant_bloque
+            item.posicion_anterior_dia = None
+            item.posicion_anterior_bloque = None
+            db.commit()
+            return {
+                "status": "SUCCESS",
+                "message": f"Bloque reacomodado en su posición original previa ({ant_dia} {ant_bloque.split('(')[0].strip()}).",
+                "dia": ant_dia,
+                "bloque": ant_bloque,
+            }
+
+    # 2. Buscar en la semana el mejor bloque libre sin colisiones
+    dias_semana = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"]
+    candidatos = []
+
+    for d in dias_semana:
+        for b in BLOQUES_DIURNOS_ORDENADOS:
+            if d == item.dia and b == item.bloque:
+                continue
+            try:
+                if prof_id:
+                    validar_conflicto_profesor(prof_id, d, b, db, excluir_ids=[item.id])
+                if curso_id:
+                    validar_conflicto_curso(curso_id, d, b, db, excluir_ids=[item.id])
+                candidatos.append((d, b))
+            except HTTPException:
+                continue
+
+    if not candidatos:
+        raise HTTPException(
+            status_code=400,
+            detail="No se encontró ningún bloque libre simultáneo para el docente y el curso donde reacomodar este bloque sin colisiones."
+        )
+
+    # Preferir un día donde el profesor o curso ya tenga clases para consolidar jornada
+    dias_prof = {
+        h.dia for h in db.query(models.HorarioGenerado).filter(
+            (models.HorarioGenerado.profesor_id == prof_id) | (models.HorarioGenerado.profesor_pie_id == prof_id)
+        ).all()
+    } if prof_id else set()
+
+    candidato_elegido = None
+    for d, b in candidatos:
+        if d in dias_prof:
+            candidato_elegido = (d, b)
+            break
+    if not candidato_elegido:
+        candidato_elegido = candidatos[0]
+
+    ant_d, ant_b = item.dia, item.bloque
+    item.dia = candidato_elegido[0]
+    item.bloque = candidato_elegido[1]
+    db.commit()
+
+    return {
+        "status": "SUCCESS",
+        "message": f"Bloque reacomodado exitosamente de ({ant_d} {ant_b.split('(')[0].strip()}) a ({candidato_elegido[0]} {candidato_elegido[1].split('(')[0].strip()}).",
+        "dia": candidato_elegido[0],
+        "bloque": candidato_elegido[1],
     }
 
 
@@ -1902,6 +2057,8 @@ def guardar_perfil_horario(perfil_in: schemas.PerfilHorarioCreate, db: Session =
             "grupo_colaborativo_id": h.grupo_colaborativo_id,
             "dia": h.dia,
             "bloque": h.bloque,
+            "posicion_anterior_dia": getattr(h, "posicion_anterior_dia", None),
+            "posicion_anterior_bloque": getattr(h, "posicion_anterior_bloque", None),
             "tipo_actividad": h.tipo_actividad,
             "titulo": h.titulo,
         })

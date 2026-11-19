@@ -357,11 +357,12 @@ export default function Home() {
         }}
       />
       {/* Barra de Navegación Superior */}
+      {/* Barra de Navegación Superior Responsiva */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
-        <div className="w-full max-w-[98%] mx-auto px-4 sm:px-6 h-18 flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="w-full max-w-[98%] mx-auto px-3 sm:px-6 py-2.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {/* Logo del Colegio */}
-            <div className="relative w-11 h-11 rounded-lg overflow-hidden bg-white border border-slate-200 shadow-2xs flex items-center justify-center shrink-0">
+            <div className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-lg overflow-hidden bg-white border border-slate-200 shadow-2xs flex items-center justify-center shrink-0">
               <img
                 src="Logo.jpg"
                 alt="Logo Colegio"
@@ -379,92 +380,100 @@ export default function Home() {
                 }}
               />
             </div>
-            <div>
-              <span className="font-bold text-slate-900 tracking-tight block text-sm sm:text-base leading-tight">
+            <div className="min-w-0">
+              <span className="font-bold text-slate-900 tracking-tight block text-xs sm:text-sm md:text-base leading-tight truncate">
                 Colegio A-Lafken • Sistema de Horarios Escolares
               </span>
-              <span className="text-xs text-slate-500 font-medium">
+              <span className="text-[11px] sm:text-xs text-slate-500 font-medium truncate block">
                 Educación Parvularia, Básica, Media y EPJA • Decreto 170 • Ley 20.903
               </span>
             </div>
           </div>
 
-          {/* Selector de Vista Principal */}
-          <div className="flex items-center bg-slate-100 p-1.5 rounded-xl border border-slate-200 gap-1.5">
-            <button
-              onClick={() => setVista('dashboard')}
-              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                vista === 'dashboard'
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <span>Panel de Gestión</span>
-            </button>
+          {/* Selector de Vista Principal Responsivo con Scroll Horizontal Táctil */}
+          <nav aria-label="Navegación principal" className="w-full xl:w-auto overflow-x-auto pb-1 xl:pb-0 scrollbar-none">
+            <div className="flex items-center bg-slate-100 p-1.5 rounded-xl border border-slate-200 gap-1 shrink-0 w-max xl:w-auto">
+              <button
+                onClick={() => setVista('dashboard')}
+                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  vista === 'dashboard'
+                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <span>📊</span>
+                <span>Panel de Gestión</span>
+              </button>
 
-            <button
-              onClick={() => setVista('editor')}
-              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                vista === 'editor'
-                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <span>Editor BD</span>
-            </button>
+              <button
+                onClick={() => setVista('editor')}
+                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  vista === 'editor'
+                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <span>📝</span>
+                <span>Editor BD</span>
+              </button>
 
-            <button
-              onClick={() => setVista('horario')}
-              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                vista === 'horario'
-                  ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <span>Grilla de Horarios</span>
-              {data?.total_bloques_programados ? (
-                <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full text-xs font-bold">
-                  {data.total_bloques_programados}
+              <button
+                onClick={() => setVista('horario')}
+                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  vista === 'horario'
+                    ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <span>🗓️</span>
+                <span>Grilla de Horarios</span>
+                {data?.total_bloques_programados ? (
+                  <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-800 rounded-full text-[10px] sm:text-xs font-bold">
+                    {data.total_bloques_programados}
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                onClick={() => setVista('ventanas')}
+                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  vista === 'ventanas'
+                    ? 'bg-white text-amber-800 shadow-xs border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <span>☕</span>
+                <span>Confort & Ventanas</span>
+              </button>
+
+              <button
+                onClick={() => setVista('normativa')}
+                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  vista === 'normativa'
+                    ? 'bg-white text-emerald-800 shadow-xs border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <span>⚖️</span>
+                <span>Normativa MINEDUC</span>
+              </button>
+
+              <button
+                onClick={() => setVista('recomendaciones')}
+                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  vista === 'recomendaciones'
+                    ? 'bg-white text-violet-800 shadow-xs border border-slate-200'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                }`}
+              >
+                <span>✨</span>
+                <span>Recomendaciones</span>
+                <span className="px-1.5 py-0.5 bg-violet-100 text-violet-800 rounded-full text-[10px] font-bold">
+                  IA
                 </span>
-              ) : null}
-            </button>
-
-            <button
-              onClick={() => setVista('ventanas')}
-              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                vista === 'ventanas'
-                  ? 'bg-white text-amber-800 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <span>Confort & Ventanas</span>
-            </button>
-
-            <button
-              onClick={() => setVista('normativa')}
-              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                vista === 'normativa'
-                  ? 'bg-white text-emerald-800 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <span>Normativa MINEDUC</span>
-            </button>
-
-            <button
-              onClick={() => setVista('recomendaciones')}
-              className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
-                vista === 'recomendaciones'
-                  ? 'bg-white text-violet-800 shadow-xs border border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <span>Recomendaciones</span>
-              <span className="px-1.5 py-0.5 bg-violet-100 text-violet-800 rounded-full text-[10px] font-bold">
-                IA
-              </span>
-            </button>
-          </div>
+              </button>
+            </div>
+          </nav>
         </div>
       </header>
 

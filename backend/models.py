@@ -209,6 +209,8 @@ class HorarioGenerado(Base):
 
     dia = Column(String(20), nullable=False)
     bloque = Column(String(50), nullable=False)
+    posicion_anterior_dia = Column(String(20), nullable=True)
+    posicion_anterior_bloque = Column(String(50), nullable=True)
 
     tipo_actividad = Column(
         String(40),
