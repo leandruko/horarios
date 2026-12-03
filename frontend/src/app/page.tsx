@@ -8,6 +8,7 @@ import DatabaseEditor from '../components/DatabaseEditor';
 import AuditoriaVentanas from '../components/AuditoriaVentanas';
 import AuditoriaNormativa from '../components/AuditoriaNormativa';
 import { CentroRecomendaciones } from '../components/CentroRecomendaciones';
+import ModalActualizacion from '../components/ModalActualizacion';
 import { GenerarHorarioResponse } from '../types/horario';
 
 // En local usa el proxy relativo /api-backend si no está definido NEXT_PUBLIC_API_BASE
@@ -15,11 +16,30 @@ import { GenerarHorarioResponse } from '../types/horario';
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api-backend';
 
 export default function Home() {
-  // Vista principal: 'dashboard' (entrada de datos), 'editor' (planilla BD), 'horario' (grilla generada), 'ventanas' (auditoría de confort), 'normativa' (cumplimiento MINEDUC) o 'recomendaciones' (diagnóstico y optimización)
-  const [vista, setVista] = useState<'dashboard' | 'editor' | 'horario' | 'ventanas' | 'normativa' | 'recomendaciones'>('dashboard');
+  // Flujo principal en 3 etapas claras:
+  // 1. 'configurar' (Asistente paso a paso o Modo Planilla Masiva)
+  // 2. 'horarios'   (Grilla interactiva de cursos/docentes y exportación Excel)
+  // 3. 'auditoria'  (Confort & Ventanas, Normativa MINEDUC y Recomendaciones IA)
+  const [etapa, setEtapa] = useState<'configurar' | 'horarios' | 'auditoria'>('configurar');
+  const [modoConfig, setModoConfig] = useState<'asistente' | 'planilla'>('asistente');
+  const [subAuditoria, setSubAuditoria] = useState<'ventanas' | 'normativa' | 'recomendaciones'>('ventanas');
+  const [mostrarActualizacion, setMostrarActualizacion] = useState<boolean>(false);
+  const [hayUpdateDisponible, setHayUpdateDisponible] = useState<boolean>(false);
 
   const [data, setData] = useState<GenerarHorarioResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+
+  // Chequeo silencioso de actualizaciones al abrir la plataforma (no molesta si no hay internet)
+  useEffect(() => {
+    fetch(`${API_BASE}/sistema/verificar-actualizacion`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info) => {
+        if (info && info.hay_actualizacion) {
+          setHayUpdateDisponible(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Cargar horario actual al inicio
   const fetchHorarios = useCallback(async () => {
@@ -63,7 +83,7 @@ export default function Home() {
         id: toastId,
         duration: 5500,
       });
-      setVista('horario');
+      setEtapa('horarios');
     } catch (err: any) {
       const msg = err.message || 'Error al auto-ajustar conflictos.';
       toast.error(msg, { id: toastId, duration: 6000 });
@@ -93,7 +113,7 @@ export default function Home() {
         id: toastId,
         duration: 5500,
       });
-      setVista('horario');
+      setEtapa('horarios');
     } catch (err: any) {
       const msg = err.message || 'Error al autoconfigurar.';
       toast.error(msg, { id: toastId, duration: 6000 });
@@ -121,7 +141,7 @@ export default function Home() {
       setData(json);
       const exitoMsg = `¡Horario generado exitosamente (${json.total_bloques_programados} bloques programados)!`;
       toast.success(exitoMsg, { id: toastId, duration: 4500 });
-      setVista('horario');
+      setEtapa('horarios');
     } catch (err: any) {
       const msg = err.message || 'Error al conectar con la API de optimización.';
       toast.dismiss(toastId);
@@ -210,7 +230,7 @@ export default function Home() {
                 duration: 5500,
               });
               setLoading(false);
-              setVista('horario');
+              setEtapa('horarios');
               resolve();
             } else if (statusJson.estado === 'ERROR') {
               clearInterval(interval);
@@ -390,42 +410,44 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Selector de Vista Principal Responsivo con Scroll Horizontal Táctil */}
+          {/* Navegación Principal en 3 Etapas Claras */}
           <nav aria-label="Navegación principal" className="w-full xl:w-auto overflow-x-auto pb-1 xl:pb-0 scrollbar-none">
-            <div className="flex items-center bg-slate-100 p-1.5 rounded-xl border border-slate-200 gap-1 shrink-0 w-max xl:w-auto">
+            <div className="flex items-center bg-slate-100 p-1.5 rounded-xl border border-slate-200 gap-1.5 shrink-0 w-max xl:w-auto">
               <button
-                onClick={() => setVista('dashboard')}
-                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                  vista === 'dashboard'
+                onClick={() => setEtapa('configurar')}
+                className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  etapa === 'configurar'
                     ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
                 }`}
               >
-                <span>📊</span>
-                <span>Panel de Gestión</span>
+                <span
+                  className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center ${
+                    etapa === 'configurar' ? 'bg-indigo-600 text-white' : 'bg-slate-300/80 text-slate-700'
+                  }`}
+                >
+                  1
+                </span>
+                <span>Configurar Colegio</span>
               </button>
 
-              <button
-                onClick={() => setVista('editor')}
-                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                  vista === 'editor'
-                    ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                }`}
-              >
-                <span>📝</span>
-                <span>Editor BD</span>
-              </button>
+              <span className="text-slate-300 text-xs select-none hidden sm:inline">→</span>
 
               <button
-                onClick={() => setVista('horario')}
-                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                  vista === 'horario'
+                onClick={() => setEtapa('horarios')}
+                className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  etapa === 'horarios'
                     ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
                 }`}
               >
-                <span>🗓️</span>
+                <span
+                  className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center ${
+                    etapa === 'horarios' ? 'bg-indigo-600 text-white' : 'bg-slate-300/80 text-slate-700'
+                  }`}
+                >
+                  2
+                </span>
                 <span>Grilla de Horarios</span>
                 {data?.total_bloques_programados ? (
                   <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-800 rounded-full text-[10px] sm:text-xs font-bold">
@@ -434,67 +456,87 @@ export default function Home() {
                 ) : null}
               </button>
 
-              <button
-                onClick={() => setVista('ventanas')}
-                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                  vista === 'ventanas'
-                    ? 'bg-white text-amber-800 shadow-xs border border-slate-200'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                }`}
-              >
-                <span>☕</span>
-                <span>Confort & Ventanas</span>
-              </button>
+              <span className="text-slate-300 text-xs select-none hidden sm:inline">→</span>
 
               <button
-                onClick={() => setVista('normativa')}
-                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                  vista === 'normativa'
+                onClick={() => setEtapa('auditoria')}
+                className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  etapa === 'auditoria'
                     ? 'bg-white text-emerald-800 shadow-xs border border-slate-200'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
                 }`}
               >
-                <span>⚖️</span>
-                <span>Normativa MINEDUC</span>
+                <span
+                  className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center ${
+                    etapa === 'auditoria' ? 'bg-emerald-600 text-white' : 'bg-slate-300/80 text-slate-700'
+                  }`}
+                >
+                  3
+                </span>
+                <span>Auditoría y Mejoras</span>
               </button>
 
+              <div className="w-px h-5 bg-slate-300/80 mx-0.5 hidden sm:block" />
+
               <button
-                onClick={() => setVista('recomendaciones')}
-                className={`flex items-center gap-1.5 px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                  vista === 'recomendaciones'
-                    ? 'bg-white text-violet-800 shadow-xs border border-slate-200'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                onClick={() => setMostrarActualizacion(true)}
+                className={`relative flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                  hayUpdateDisponible
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white'
                 }`}
+                title="Buscar y aplicar actualizaciones de diseño y sistema desde GitHub sin borrar horarios.db"
               >
-                <span>✨</span>
-                <span>Recomendaciones</span>
-                <span className="px-1.5 py-0.5 bg-violet-100 text-violet-800 rounded-full text-[10px] font-bold">
-                  IA
-                </span>
+                <span>🔄</span>
+                <span>{hayUpdateDisponible ? 'Actualización' : 'Actualizar'}</span>
+                {hayUpdateDisponible && (
+                  <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
+                )}
               </button>
             </div>
           </nav>
         </div>
       </header>
 
-      {/* Vistas */}
+      {/* Vistas por Etapa */}
       <div className="mt-2">
-        {vista === 'dashboard' ? (
-          <DashboardGestion
-            apiBaseUrl={API_BASE}
-            onGenerarHorarioYVer={handleGenerarHorario}
-            onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
-            onAutoConfigurarTodo={handleAutoConfigurarTodo}
-            onSeedDemo={handleSeedDemo}
-            isLoading={loading}
-          />
-        ) : vista === 'editor' ? (
-          <DatabaseEditor
-            apiBaseUrl={API_BASE}
-            onDataChange={fetchHorarios}
-            onGenerarHorario={handleGenerarHorario}
-          />
-        ) : vista === 'horario' ? (
+        {etapa === 'configurar' ? (
+          modoConfig === 'asistente' ? (
+            <DashboardGestion
+              apiBaseUrl={API_BASE}
+              onGenerarHorarioYVer={handleGenerarHorario}
+              onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
+              onAutoConfigurarTodo={handleAutoConfigurarTodo}
+              onSeedDemo={handleSeedDemo}
+              onAbrirModoPlanilla={() => setModoConfig('planilla')}
+              isLoading={loading}
+            />
+          ) : (
+            <div className="w-full max-w-[98%] mx-auto pt-3">
+              <div className="mb-3 px-4 py-3 bg-indigo-50 border border-indigo-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs sm:text-sm text-indigo-950">
+                  <span className="px-2 py-0.5 bg-indigo-600 text-white rounded-md font-bold text-[11px]">
+                    MODO PLANILLA
+                  </span>
+                  <span className="font-medium">
+                    Edición masiva rápida tipo Excel sobre todas las tablas del colegio.
+                  </span>
+                </div>
+                <button
+                  onClick={() => setModoConfig('asistente')}
+                  className="px-3.5 py-1.5 bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-300 rounded-lg text-xs font-bold shadow-2xs transition-all cursor-pointer"
+                >
+                  ← Volver al Asistente Paso a Paso
+                </button>
+              </div>
+              <DatabaseEditor
+                apiBaseUrl={API_BASE}
+                onDataChange={fetchHorarios}
+                onGenerarHorario={handleGenerarHorario}
+              />
+            </div>
+          )
+        ) : etapa === 'horarios' ? (
           <HorarioGrid
             data={data}
             isLoading={loading}
@@ -502,32 +544,96 @@ export default function Home() {
             onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
             onSeedDemo={handleSeedDemo}
             apiBaseUrl={API_BASE}
-            onVerAuditoriaVentanas={() => setVista('ventanas')}
-            onVerRecomendaciones={() => setVista('recomendaciones')}
+            onVerAuditoriaVentanas={() => {
+              setSubAuditoria('ventanas');
+              setEtapa('auditoria');
+            }}
+            onVerRecomendaciones={() => {
+              setSubAuditoria('recomendaciones');
+              setEtapa('auditoria');
+            }}
             onRecargar={fetchHorarios}
-          />
-        ) : vista === 'ventanas' ? (
-          <AuditoriaVentanas
-            data={data}
-            apiBaseUrl={API_BASE}
-            onIrAGrilla={() => setVista('horario')}
-            onRecargar={fetchHorarios}
-          />
-        ) : vista === 'normativa' ? (
-          <AuditoriaNormativa
-            apiBaseUrl={API_BASE}
-            onIrAGrilla={() => setVista('horario')}
           />
         ) : (
-          <CentroRecomendaciones
-            apiBaseUrl={API_BASE}
-            onIrAGrilla={() => setVista('horario')}
-            onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
-            onRecargar={fetchHorarios}
-            onAbrirReemplazo={() => setVista('horario')}
-          />
+          <div className="w-full max-w-[98%] mx-auto pt-3 space-y-3">
+            {/* Sub-navegación de Etapa 3: Auditoría y Mejoras */}
+            <div className="px-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center bg-white p-1.5 rounded-xl border border-slate-200 shadow-2xs gap-1 overflow-x-auto max-w-full">
+                <button
+                  onClick={() => setSubAuditoria('ventanas')}
+                  className={`flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                    subAuditoria === 'ventanas'
+                      ? 'bg-amber-50 text-amber-900 border border-amber-200 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>☕</span>
+                  <span>Confort & Ventanas</span>
+                </button>
+                <button
+                  onClick={() => setSubAuditoria('normativa')}
+                  className={`flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                    subAuditoria === 'normativa'
+                      ? 'bg-emerald-50 text-emerald-900 border border-emerald-200 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>⚖️</span>
+                  <span>Normativa MINEDUC</span>
+                </button>
+                <button
+                  onClick={() => setSubAuditoria('recomendaciones')}
+                  className={`flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                    subAuditoria === 'recomendaciones'
+                      ? 'bg-violet-50 text-violet-900 border border-violet-200 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>✨</span>
+                  <span>Recomendaciones</span>
+                  <span className="px-1.5 py-0.5 bg-violet-100 text-violet-800 rounded-full text-[10px] font-bold">
+                    IA
+                  </span>
+                </button>
+              </div>
+              <button
+                onClick={() => setEtapa('horarios')}
+                className="px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold shadow-2xs transition-all cursor-pointer"
+              >
+                ← Volver a la Grilla de Horarios
+              </button>
+            </div>
+
+            {subAuditoria === 'ventanas' ? (
+              <AuditoriaVentanas
+                data={data}
+                apiBaseUrl={API_BASE}
+                onIrAGrilla={() => setEtapa('horarios')}
+                onRecargar={fetchHorarios}
+              />
+            ) : subAuditoria === 'normativa' ? (
+              <AuditoriaNormativa
+                apiBaseUrl={API_BASE}
+                onIrAGrilla={() => setEtapa('horarios')}
+              />
+            ) : (
+              <CentroRecomendaciones
+                apiBaseUrl={API_BASE}
+                onIrAGrilla={() => setEtapa('horarios')}
+                onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
+                onRecargar={fetchHorarios}
+                onAbrirReemplazo={() => setEtapa('horarios')}
+              />
+            )}
+          </div>
         )}
       </div>
+      {/* Modal de Actualización Segura desde GitHub */}
+      <ModalActualizacion
+        isOpen={mostrarActualizacion}
+        onClose={() => setMostrarActualizacion(false)}
+        apiBaseUrl={API_BASE}
+      />
     </main>
   );
 }

@@ -93,6 +93,7 @@ if exist "dist_exe" rmdir /s /q "dist_exe"
     --hidden-import "services.compliance" ^
     --hidden-import "services.excel_exporter" ^
     --hidden-import "services.recommendations" ^
+    --hidden-import "services.updater" ^
     --exclude-module "torch" ^
     --exclude-module "transformers" ^
     --exclude-module "scipy" ^

@@ -65,6 +65,13 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   onVerRecomendaciones,
   onRecargar,
 }) => {
+  // Modo de visualización enfocado (evita mostrar los 16 cursos apilados al entrar)
+  const [modoVista, setModoVista] = useState<'curso' | 'docente' | 'general'>('curso');
+  const [busquedaDocente, setBusquedaDocente] = useState<string>('');
+  const [menuRegenerar, setMenuRegenerar] = useState<boolean>(false);
+  const [menuHerramientas, setMenuHerramientas] = useState<boolean>(false);
+  const [mostrarFiltrosExtra, setMostrarFiltrosExtra] = useState<boolean>(false);
+
   // Filtros
   const [nivelFiltro, setNivelFiltro] = useState<string>('todos');
   const [cursoFiltro, setCursoFiltro] = useState<string>('todos');
@@ -474,11 +481,87 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       }
     });
 
+    const ordenEscolar = (nombre: string): number => {
+      const n = nombre.toLowerCase();
+      if (n.includes('nt1') || n.includes('pre-k') || n.includes('prek')) return 1;
+      if (n.includes('nt2') || n.includes('kínder') || n.includes('kinder')) return 2;
+      if (n.includes('epja')) {
+        const m = n.match(/\d+/);
+        return 300 + (m ? Number(m[0]) : 9);
+      }
+      const m = n.match(/\d+/);
+      const num = m ? Number(m[0]) : 50;
+      if (n.includes('básic') || n.includes('basic')) return 10 + num;
+      if (n.includes('medio')) return 100 + num;
+      return 200 + num;
+    };
+
     return {
-      cursosDisponibles: Array.from(cursosMap.values()),
-      profesoresDisponibles: Array.from(profsMap.values()),
+      cursosDisponibles: Array.from(cursosMap.values()).sort(
+        (a, b) => ordenEscolar(a.nombre) - ordenEscolar(b.nombre)
+      ),
+      profesoresDisponibles: Array.from(profsMap.values()).sort((a, b) =>
+        a.nombre.localeCompare(b.nombre, 'es')
+      ),
     };
   }, [data]);
+
+  // Pre-seleccionar automáticamente un curso al abrir en modo "Por Curso" (evita sábana gigante ilegible)
+  useEffect(() => {
+    if (modoVista === 'curso' && cursosDisponibles.length > 0) {
+      const existe = cursosDisponibles.some((c) => c.id.toString() === cursoFiltro);
+      if (!existe) {
+        const primeroBasica = cursosDisponibles.find((c) => c.nombre.startsWith('1°'));
+        const elegido = primeroBasica || cursosDisponibles[0];
+        setCursoFiltro(elegido.id.toString());
+      }
+      if (profesorFiltro !== 'todos') setProfesorFiltro('todos');
+      if (nivelFiltro !== 'todos') setNivelFiltro('todos');
+    } else if (modoVista === 'docente' && profesoresDisponibles.length > 0) {
+      const existe = profesoresDisponibles.some((p) => p.id.toString() === profesorFiltro);
+      if (!existe) {
+        setProfesorFiltro(profesoresDisponibles[0].id.toString());
+      }
+      if (cursoFiltro !== 'todos') setCursoFiltro('todos');
+      if (nivelFiltro !== 'todos') setNivelFiltro('todos');
+    }
+  }, [modoVista, cursosDisponibles, profesoresDisponibles, cursoFiltro, profesorFiltro, nivelFiltro]);
+
+  const cambiarModoVista = (nuevoModo: 'curso' | 'docente' | 'general') => {
+    setModoVista(nuevoModo);
+    setMenuRegenerar(false);
+    setMenuHerramientas(false);
+    if (nuevoModo === 'curso') {
+      setProfesorFiltro('todos');
+      setNivelFiltro('todos');
+      setTipoActividadFiltro('todos');
+      if (cursosDisponibles.length > 0 && !cursosDisponibles.some((c) => c.id.toString() === cursoFiltro)) {
+        const primeroBasica = cursosDisponibles.find((c) => c.nombre.startsWith('1°'));
+        setCursoFiltro((primeroBasica || cursosDisponibles[0]).id.toString());
+      }
+    } else if (nuevoModo === 'docente') {
+      setCursoFiltro('todos');
+      setNivelFiltro('todos');
+      setTipoActividadFiltro('todos');
+      if (profesoresDisponibles.length > 0 && !profesoresDisponibles.some((p) => p.id.toString() === profesorFiltro)) {
+        setProfesorFiltro(profesoresDisponibles[0].id.toString());
+      }
+    } else {
+      setCursoFiltro('todos');
+      setProfesorFiltro('todos');
+    }
+  };
+
+  const profesoresFiltradosBusqueda = useMemo(() => {
+    const q = busquedaDocente.trim().toLowerCase();
+    if (!q) return profesoresDisponibles;
+    return profesoresDisponibles.filter((p) => p.nombre.toLowerCase().includes(q));
+  }, [profesoresDisponibles, busquedaDocente]);
+
+  const cursoActualIdx = cursosDisponibles.findIndex((c) => c.id.toString() === cursoFiltro);
+  const cursoActualObj = cursoActualIdx >= 0 ? cursosDisponibles[cursoActualIdx] : null;
+  const profActualIdx = profesoresFiltradosBusqueda.findIndex((p) => p.id.toString() === profesorFiltro);
+  const profActualObj = profesoresDisponibles.find((p) => p.id.toString() === profesorFiltro) || null;
 
   // Mapa de docentes ocupados en el bloque que se está editando/asignando (Detección de topes en tiempo real)
   const docentesOcupadosEnBloque = useMemo(() => {
@@ -1829,462 +1912,513 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   };
 
   return (
-    <div className="w-full max-w-[98%] mx-auto p-4 md:p-6 space-y-6">
-      {/* 1. ENCABEZADO PRINCIPAL Y HERRAMIENTAS */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
-        {/* Fila Superior: Título, Estado del Solver y Botones de Generación */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-                Grilla de Horarios Escolares
-              </h1>
-              {data?.status && (
-                <span
-                  className={`px-3 py-1 text-xs font-semibold rounded-full border ${
-                    data.status === 'OPTIMAL'
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                      : data.status === 'FEASIBLE'
-                      ? 'bg-blue-50 text-blue-700 border-blue-300'
-                      : 'bg-rose-50 text-rose-700 border-rose-300'
-                  }`}
-                >
-                  OR-Tools: {data.status}
-                </span>
-              )}
-            </div>
-            <p className="text-sm text-slate-500 mt-1 max-w-3xl">
-              Generación algorítmica con CP-SAT: Parvularia (Kínder / Pre-Kínder), Co-docencia PIE sincrónica, Aula de Recursos, Electivos simultáneos (3°/4°), Colaborativo Dec. 170 y Ley 20.903.
-            </p>
-          </div>
-
-          {/* Botones de Acción Principal: Generación y Optimización */}
-          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-center shrink-0">
-            {onGenerarHorario && (
-              <button
-                onClick={onGenerarHorario}
-                disabled={isLoading}
-                className="flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-300 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                title="Generar solución inicial en ~20 segundos"
+    <div className="w-full max-w-[98%] mx-auto p-3 md:p-5 space-y-4">
+      {/* 1. BARRA SUPERIOR COMPACTA Y SELECTOR DE MODO DE VISTA */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 md:p-5 space-y-4">
+        {/* Fila 1: Título + 4 Controles Claros */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-lg md:text-xl font-extrabold text-slate-900 tracking-tight">
+              Grilla de Horarios
+            </h1>
+            {data?.status && (
+              <span
+                className={`px-2.5 py-0.5 text-[11px] font-bold rounded-full border ${
+                  data.status === 'OPTIMAL'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : data.status === 'FEASIBLE'
+                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                }`}
               >
-                <span>Resolver Rápido (20s)</span>
-              </button>
-            )}
-            {(onGenerarHorarioProfundo || onGenerarHorario) && (
-              <button
-                onClick={onGenerarHorarioProfundo || onGenerarHorario}
-                disabled={isLoading}
-                className="flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-                title="Explora miles de combinaciones durante 1 minuto para máxima optimización y confort"
-              >
-                <span>{isLoading ? 'Optimizando combinaciones...' : 'Optimización Profunda (1 min)'}</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Fila Intermedia: Barra de Herramientas Organizada Jerárquicamente */}
-        <div className="pt-4 border-t border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-            {/* GRUPO 1: Salidas y Documentos Oficiales (Nivel 1 de Entrega UTP) */}
-            <div className="flex items-center bg-slate-50 p-1 rounded-xl border border-slate-200 shadow-2xs gap-1">
-              <button
-                onClick={() => setMostrarModalImpresion(true)}
-                disabled={!data?.horarios || data.horarios.length === 0}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-800 hover:text-slate-950 bg-white hover:bg-slate-100 rounded-lg border border-slate-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
-                title="Centro de impresión selectiva por curso, libro de clases o docente"
-              >
-                <span>🖨️</span>
-                <span>Imprimir Horarios</span>
-              </button>
-              <button
-                onClick={handleDescargarExcel}
-                disabled={descargandoExcel || !data?.horarios || data.horarios.length === 0}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-emerald-800 hover:text-emerald-950 bg-white hover:bg-emerald-50 rounded-lg border border-emerald-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
-                title="Descargar libro Excel institucional con todas las grillas de cursos, profesores, sábana general y Ley 20.903"
-              >
-                <span>📊</span>
-                <span>{descargandoExcel ? 'Generando...' : 'Exportar Excel'}</span>
-              </button>
-            </div>
-
-            {/* GRUPO 2: Gestión Táctica y Ajustes de Horario (Nivel 2 de Gestión UTP) */}
-            <div className="flex items-center bg-slate-50 p-1 rounded-xl border border-slate-200 shadow-2xs gap-1">
-              <button
-                onClick={() => {
-                  setProfesorReemplazoId(profesorFiltro !== 'todos' ? Number(profesorFiltro) : null);
-                  setMostrarModalReemplazo(true);
-                }}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-white hover:bg-amber-50 rounded-lg border border-amber-200 shadow-2xs transition-all cursor-pointer"
-                title="Generar y adaptar horario para docente reemplazante a partir de una licencia médica"
-              >
-                <span>👥</span>
-                <span>Reemplazos / Licencias</span>
-              </button>
-              <button
-                onClick={handleConsolidarDiasLibres}
-                disabled={!data?.horarios || data.horarios.length === 0}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-emerald-900 bg-white hover:bg-emerald-50 rounded-lg border border-emerald-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
-                title="Reubica automáticamente horas no lectivas aisladas para liberar días completos a los docentes"
-              >
-                <span>🗓️</span>
-                <span>Consolidar Días Libres</span>
-                <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-900 rounded-full text-[9px] font-extrabold">
-                  Auto
-                </span>
-              </button>
-              <button
-                onClick={() => setMostrarModalPerfiles(true)}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-900 bg-white hover:bg-indigo-50 rounded-lg border border-indigo-200 shadow-2xs transition-all cursor-pointer"
-                title="Guardar versiones, rotar horarios o restaurar escenarios anteriores"
-              >
-                <span>💾</span>
-                <span>Versiones</span>
-              </button>
-            </div>
-
-            {/* GRUPO 3: Diagnóstico y Calidad Docente (Nivel 3 de Auditoría) */}
-            {(onVerAuditoriaVentanas || onVerRecomendaciones) && (
-              <div className="flex items-center bg-slate-50 p-1 rounded-xl border border-slate-200 shadow-2xs gap-1">
-                {onVerAuditoriaVentanas && (
-                  <button
-                    onClick={onVerAuditoriaVentanas}
-                    disabled={!data?.horarios || data.horarios.length === 0}
-                    className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-white hover:bg-amber-50 rounded-lg border border-amber-200 shadow-2xs transition-all cursor-pointer disabled:opacity-40"
-                    title="Auditoría de confort de docentes y compactación de ventanas"
-                  >
-                    <span>☕</span>
-                    <span>Confort Docente</span>
-                  </button>
-                )}
-                {onVerRecomendaciones && (
-                  <button
-                    onClick={onVerRecomendaciones}
-                    className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-violet-900 bg-white hover:bg-violet-50 rounded-lg border border-violet-200 shadow-2xs transition-all cursor-pointer"
-                    title="Centro de Recomendaciones y Diagnóstico de Rendimiento"
-                  >
-                    <span>✨</span>
-                    <span>Recomendaciones</span>
-                    <span className="px-1 py-0.2 bg-violet-100 text-violet-900 rounded-full text-[9px] font-extrabold">
-                      IA
-                    </span>
-                  </button>
-                )}
-              </div>
+                {data.total_bloques_programados || 0} bloques · {data.status}
+              </span>
             )}
           </div>
 
-          {/* Botón Secundario Utilidad / Demo */}
-          {onSeedDemo && (
+          {/* 4 Acciones Principales Limpias */}
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={onSeedDemo}
-              disabled={isLoading}
-              className="px-3.5 py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl border border-slate-200 transition-colors disabled:opacity-40 cursor-pointer self-start xl:self-center shrink-0"
-              title="Restablecer datos de prueba del colegio demo"
+              onClick={handleDescargarExcel}
+              disabled={descargandoExcel || !data?.horarios || data.horarios.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-xl border border-emerald-200 transition-all cursor-pointer disabled:opacity-40"
+              title="Descargar libro Excel oficial multi-pestaña (Cursos, Docentes, Sábana y Ley 20.903)"
             >
-              🔄 Recargar Demo
+              <span>📊</span>
+              <span>{descargandoExcel ? 'Generando...' : 'Exportar Excel'}</span>
             </button>
-          )}
-        </div>
 
-        {/* Fila Inferior: Tiras de Métricas de Actividades */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-4 border-t border-slate-200">
-          <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
-            <span className="text-xs font-semibold text-slate-600 uppercase block">Clases Regulares</span>
-            <div className="text-xl font-bold text-slate-900 mt-1">{metricas.regulares}</div>
-            <span className="text-[11px] text-slate-500">Docente titular solo</span>
-          </div>
-
-          <div className="bg-purple-50 p-3 rounded-lg border border-purple-200">
-            <span className="text-xs font-semibold text-purple-900 uppercase block">Co-Docencia</span>
-            <div className="text-xl font-bold text-purple-950 mt-1">{metricas.coDocencia}</div>
-            <span className="text-[11px] text-purple-700">Regular + PIE juntos</span>
-          </div>
-
-          <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-200">
-            <span className="text-xs font-semibold text-emerald-900 uppercase block">Aula Recursos</span>
-            <div className="text-xl font-bold text-emerald-950 mt-1">{metricas.ar}</div>
-            <span className="text-[11px] text-emerald-700">Atención NEE en grupo</span>
-          </div>
-
-          <div className="bg-indigo-50 p-3 rounded-lg border border-indigo-200">
-            <span className="text-xs font-semibold text-indigo-900 uppercase block">Electivos</span>
-            <div className="text-xl font-bold text-indigo-950 mt-1">{metricas.electivos}</div>
-            <span className="text-[11px] text-indigo-700">3° y 4° simultáneo</span>
-          </div>
-
-          <div className="bg-sky-50 p-3 rounded-lg border border-sky-200">
-            <span className="text-xs font-semibold text-sky-900 uppercase block">Colaborativo</span>
-            <div className="text-xl font-bold text-sky-950 mt-1">{metricas.colab}</div>
-            <span className="text-[11px] text-sky-700">Dec. 170 (sin alumnos)</span>
-          </div>
-
-          <div className="bg-amber-50 p-3 rounded-lg border border-amber-200">
-            <span className="text-xs font-semibold text-amber-900 uppercase block">Ley 20.903</span>
-            <div className="text-xl font-bold text-amber-950 mt-1">{metricas.noLectivas}</div>
-            <span className="text-[11px] text-amber-700">No lectivas inst.</span>
-          </div>
-        </div>
-      </div>
-
-      {/* 2. PANEL DE FILTROS Y NAVEGACIÓN */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
-        {/* Grilla de 4 Filtros Principales */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Filtro 1: Nivel Educativo */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold text-slate-700">Nivel Educativo:</label>
-            <select
-              value={nivelFiltro}
-              onChange={(e) => {
-                setNivelFiltro(e.target.value);
-                setCursoFiltro('todos');
-              }}
-              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
+            <button
+              onClick={() => setMostrarModalImpresion(true)}
+              disabled={!data?.horarios || data.horarios.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 rounded-xl border border-slate-200 transition-all cursor-pointer disabled:opacity-40"
+              title="Centro de impresión selectiva por curso o docente"
             >
-              <option value="todos">Todos los Niveles</option>
-              <option value="Parvularia">Parvularia (Kínder / Pre-Kínder)</option>
-              <option value="Basica">Educación Básica</option>
-              <option value="Media">Educación Media</option>
-              <option value="EPJA">Educación Adultos (EPJA)</option>
-            </select>
-          </div>
+              <span>🖨️</span>
+              <span>Imprimir</span>
+            </button>
 
-          {/* Filtro 2: Curso */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold text-slate-700">Curso:</label>
-            <select
-              value={cursoFiltro}
-              onChange={(e) => setCursoFiltro(e.target.value)}
-              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-            >
-              <option value="todos">Todos los Cursos</option>
-              {cursosDisponibles
-                .filter((c) => nivelFiltro === 'todos' || c.nivel === nivelFiltro)
-                .map((c) => (
-                  <option key={c.id} value={c.id.toString()}>
-                    {c.nombre} ({c.nivel})
-                  </option>
-                ))}
-              <option value="no_lectivas">Solo Horas No Lectivas Institucionales</option>
-            </select>
-          </div>
+            {/* Menú Desplegable: Regenerar */}
+            {(onGenerarHorario || onGenerarHorarioProfundo) && (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => {
+                    setMenuRegenerar((prev) => !prev);
+                    setMenuHerramientas(false);
+                  }}
+                  className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <span>🔄</span>
+                  <span>{isLoading ? 'Optimizando...' : 'Regenerar'}</span>
+                  <span className="text-[10px] opacity-80">{menuRegenerar ? '▲' : '▼'}</span>
+                </button>
 
-          {/* Filtro 3: Docente */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold text-slate-700">Horario Personal Docente:</label>
-            <select
-              value={profesorFiltro}
-              onChange={(e) => setProfesorFiltro(e.target.value)}
-              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-semibold"
-            >
-              <option value="todos">Vista General de Toda la Escuela</option>
-              {profesoresDisponibles.map((p) => (
-                <option key={p.id} value={p.id.toString()}>
-                  {p.nombre} {p.esPie ? '(Docente PIE)' : '(Docente Titular)'}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Filtro 4: Tipo de Actividad */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold text-slate-700">Tipo de Actividad:</label>
-            <select
-              value={tipoActividadFiltro}
-              onChange={(e) => setTipoActividadFiltro(e.target.value)}
-              className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
-            >
-              <option value="todos">Todas las Actividades</option>
-              <option value="ELECTIVO">Solo Electivos Simultáneos (3°/4°)</option>
-              <option value="CO_DOCENCIA">Solo Co-Docencia PIE</option>
-              <option value="AULA_RECURSOS">Solo Aula de Recursos (AR)</option>
-              <option value="TRABAJO_COLABORATIVO">Solo Trabajo Colaborativo</option>
-              <option value="LEY_20903">Solo Ley 20.903</option>
-              <option value="TRABAJO_PEDAGOGICO">Solo Trabajo Pedagógico</option>
-              <option value="CLASE_REGULAR">Solo Clases Regulares</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Banner Dinámico de Contexto Activo (Aparece cuando hay un Curso o Docente seleccionado) */}
-        {(cursoFiltro !== 'todos' || profesorFiltro !== 'todos') && (
-          <div className="bg-indigo-50/90 border border-indigo-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2">
-              
-              <div>
-                <span className="font-bold text-indigo-950">Visualización Enfocada: </span>
-                {cursoFiltro !== 'todos' && cursoFiltro !== 'no_lectivas' && (
-                  <span className="text-indigo-800">
-                    Curso <strong>{cursosDisponibles.find((c) => c.id.toString() === cursoFiltro)?.nombre || cursoFiltro}</strong>
-                  </span>
-                )}
-                {cursoFiltro === 'no_lectivas' && (
-                  <span className="text-indigo-800 font-medium">Bloques No Lectivos Institucionales</span>
-                )}
-                {cursoFiltro !== 'todos' && profesorFiltro !== 'todos' && <span> • </span>}
-                {profesorFiltro !== 'todos' && (
-                  <span className="text-indigo-800">
-                    Docente <strong>{profesoresDisponibles.find((p) => p.id.toString() === profesorFiltro)?.nombre || profesorFiltro}</strong>
-                  </span>
+                {menuRegenerar && (
+                  <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-40">
+                    {(onGenerarHorarioProfundo || onGenerarHorario) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuRegenerar(false);
+                          (onGenerarHorarioProfundo || onGenerarHorario)?.();
+                        }}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 text-xs transition-colors flex flex-col gap-0.5 cursor-pointer"
+                      >
+                        <span className="font-bold text-indigo-950">🚀 Optimización Profunda (60s)</span>
+                        <span className="text-[11px] text-slate-500">Máxima compactación y mínimas ventanas.</span>
+                      </button>
+                    )}
+                    {onGenerarHorario && (
+                      <>
+                        <div className="my-1 border-t border-slate-100" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuRegenerar(false);
+                            onGenerarHorario();
+                          }}
+                          className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 text-xs transition-colors flex flex-col gap-0.5 cursor-pointer"
+                        >
+                          <span className="font-bold text-slate-800">⏱️ Resolver Rápido (~35s)</span>
+                          <span className="text-[11px] text-slate-500">Cálculo estándar para probar ajustes rápidos.</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
-            </div>
+            )}
 
-            <div className="flex items-center gap-2">
-              {cursoFiltro !== 'todos' && cursoFiltro !== 'no_lectivas' && (
-                <button
-                  onClick={() => handleImprimirCursos([Number(cursoFiltro)])}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <span>Imprimir este Curso</span>
-                </button>
-              )}
-              {profesorFiltro !== 'todos' && (
-                <>
+            {/* Menú Desplegable: Herramientas Tácticas */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuHerramientas((prev) => !prev);
+                  setMenuRegenerar(false);
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200 transition-all cursor-pointer"
+              >
+                <span>🛠️</span>
+                <span>Herramientas</span>
+                <span className="text-[10px] text-slate-400">{menuHerramientas ? '▲' : '▼'}</span>
+              </button>
+
+              {menuHerramientas && (
+                <div className="absolute right-0 mt-2 w-68 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-40">
                   <button
-                    onClick={() => handleImprimirProfesores([Number(profesorFiltro)])}
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>Imprimir este Docente</span>
-                  </button>
-                  <button
+                    type="button"
                     onClick={() => {
-                      setProfesorReemplazoId(Number(profesorFiltro));
+                      setMenuHerramientas(false);
+                      setMostrarModalPerfiles(true);
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 text-xs transition-colors flex flex-col gap-0.5 cursor-pointer"
+                  >
+                    <span className="font-bold text-indigo-900">💾 Versiones y Perfiles</span>
+                    <span className="text-[11px] text-slate-500">Guarda escenarios o restaura horarios anteriores.</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuHerramientas(false);
+                      setProfesorReemplazoId(profesorFiltro !== 'todos' ? Number(profesorFiltro) : null);
                       setMostrarModalReemplazo(true);
                     }}
-                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
-                    title="Clonar horario de este docente para un reemplazante por licencia"
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-amber-50 text-xs transition-colors flex flex-col gap-0.5 cursor-pointer"
                   >
-                    <span>Reemplazo por Licencia</span>
+                    <span className="font-bold text-amber-900">👥 Reemplazos / Licencias</span>
+                    <span className="text-[11px] text-slate-500">Clona y adapta el horario de un docente con licencia.</span>
                   </button>
-                </>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    disabled={!data?.horarios || data.horarios.length === 0}
+                    onClick={() => {
+                      setMenuHerramientas(false);
+                      handleConsolidarDiasLibres();
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-emerald-50 text-xs transition-colors flex flex-col gap-0.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <span className="font-bold text-emerald-900">🗓️ Consolidar Días Libres (Auto)</span>
+                    <span className="text-[11px] text-slate-500">Reubica horas no lectivas aisladas para liberar días.</span>
+                  </button>
+                </div>
               )}
-              <button
-                onClick={() => {
-                  setCursoFiltro('todos');
-                  setProfesorFiltro('todos');
-                }}
-                className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 font-medium rounded-lg border border-slate-300 transition-colors cursor-pointer"
-              >
-                ✕ Ver Todo
-              </button>
             </div>
+          </div>
+        </div>
+
+        {/* Fila 2: Selector de Modo de Vista + Resumen en 1 Línea + Toggle Filtros Extra */}
+        <div className="pt-3 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 gap-1 w-fit">
+            <button
+              type="button"
+              onClick={() => cambiarModoVista('curso')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                modoVista === 'curso'
+                  ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>🏫</span>
+              <span>Por Curso</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => cambiarModoVista('docente')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                modoVista === 'docente'
+                  ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>👨‍🏫</span>
+              <span>Por Docente</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => cambiarModoVista('general')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                modoVista === 'general'
+                  ? 'bg-white text-slate-900 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>📋</span>
+              <span>Sábana General</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {/* Resumen ultra-compacto de métricas */}
+            <div className="hidden xl:flex items-center gap-2 text-slate-500 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200/80">
+              <span><strong className="text-slate-800">{metricas.regulares}</strong> Reg.</span>
+              <span>·</span>
+              <span><strong className="text-purple-800">{metricas.coDocencia}</strong> Co-Doc</span>
+              <span>·</span>
+              <span><strong className="text-emerald-800">{metricas.ar}</strong> AR</span>
+              <span>·</span>
+              <span><strong className="text-indigo-800">{metricas.electivos}</strong> Elec.</span>
+              <span>·</span>
+              <span><strong className="text-amber-800">{metricas.noLectivas}</strong> Ley 20.903</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMostrarFiltrosExtra((prev) => !prev)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                mostrarFiltrosExtra || diaFiltro !== 'todos' || jornadaFiltro !== 'todas'
+                  ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                  : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'
+              }`}
+            >
+              <span>⚙️</span>
+              <span>Día / Franja / Leyenda</span>
+              {(diaFiltro !== 'todos' || jornadaFiltro !== 'todas') && (
+                <span className="w-2 h-2 rounded-full bg-indigo-600" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Fila 3: Navegador Enfocado según el Modo Activo */}
+        {modoVista === 'curso' && (
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            {/* Píldoras rápidas de todos los cursos en orden escolar */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {cursosDisponibles.map((c) => {
+                const activo = c.id.toString() === cursoFiltro;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setCursoFiltro(c.id.toString())}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      activo
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {c.nombre}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Barra de contexto del Curso actual con Anterior / Siguiente e Imprimir */}
+            {cursoActualObj && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80 text-xs">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={cursoActualIdx <= 0}
+                    onClick={() => setCursoFiltro(cursosDisponibles[cursoActualIdx - 1].id.toString())}
+                    className="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    ◀
+                  </button>
+                  <span className="font-extrabold text-indigo-950 text-sm">
+                    {cursoActualObj.nombre}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200 text-[10px] font-bold">
+                    {cursoActualObj.nivel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cursoActualIdx >= cursosDisponibles.length - 1}
+                    onClick={() => setCursoFiltro(cursosDisponibles[cursoActualIdx + 1].id.toString())}
+                    className="px-2.5 py-1 bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    ▶
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-indigo-800/80 hidden lg:inline">
+                    💡 Clic en celda vacía para asignar · Pasa el cursor sobre un bloque para mover o intercambiar
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleImprimirCursos([cursoActualObj.id])}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-2xs transition-colors cursor-pointer"
+                  >
+                    🖨️ Imprimir {cursoActualObj.nombre}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Fila de Segmentación por Días y Franjas Horarias */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
-          {/* Segmentador Días */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-bold text-slate-600 text-xs uppercase mr-1">Día:</span>
-            <button
-              onClick={() => setDiaFiltro('todos')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                diaFiltro === 'todos'
-                  ? 'bg-indigo-600 text-white shadow-2xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-              }`}
-            >
-              Semana Completa
-            </button>
-            {DIAS_SEMANA.map((d) => (
-              <button
-                key={d}
-                onClick={() => setDiaFiltro(d)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  diaFiltro === d
-                    ? 'bg-indigo-600 text-white shadow-2xs font-bold'
-                    : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-                }`}
+        {modoVista === 'docente' && (
+          <div className="pt-2 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 flex-1">
+              <input
+                type="text"
+                placeholder="🔍 Buscar docente por nombre..."
+                value={busquedaDocente}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBusquedaDocente(val);
+                  const q = val.trim().toLowerCase();
+                  if (q) {
+                    const match = profesoresDisponibles.find((p) => p.nombre.toLowerCase().includes(q));
+                    if (match) setProfesorFiltro(match.id.toString());
+                  }
+                }}
+                className="text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 w-56 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+
+              <div className="flex items-center gap-1.5 flex-1 min-w-[240px]">
+                <button
+                  type="button"
+                  disabled={profActualIdx <= 0}
+                  onClick={() => setProfesorFiltro(profesoresFiltradosBusqueda[profActualIdx - 1].id.toString())}
+                  className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold disabled:opacity-40 cursor-pointer"
+                  title="Docente anterior"
+                >
+                  ◀
+                </button>
+                <select
+                  value={profesorFiltro}
+                  onChange={(e) => setProfesorFiltro(e.target.value)}
+                  className="flex-1 text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  {profesoresFiltradosBusqueda.map((p) => (
+                    <option key={p.id} value={p.id.toString()}>
+                      {p.nombre} {p.esPie ? '(PIE)' : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={profActualIdx < 0 || profActualIdx >= profesoresFiltradosBusqueda.length - 1}
+                  onClick={() => setProfesorFiltro(profesoresFiltradosBusqueda[profActualIdx + 1].id.toString())}
+                  className="px-2.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold disabled:opacity-40 cursor-pointer"
+                  title="Siguiente docente"
+                >
+                  ▶
+                </button>
+              </div>
+            </div>
+
+            {profActualObj && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => handleImprimirProfesores([profActualObj.id])}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-2xs transition-colors cursor-pointer"
+                >
+                  🖨️ Imprimir Docente
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfesorReemplazoId(profActualObj.id);
+                    setMostrarModalReemplazo(true);
+                  }}
+                  className="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold rounded-xl transition-colors cursor-pointer"
+                >
+                  👥 Reemplazo Licencia
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {modoVista === 'general' && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <label className="font-bold text-slate-700">Nivel:</label>
+              <select
+                value={nivelFiltro}
+                onChange={(e) => setNivelFiltro(e.target.value)}
+                className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-slate-800 font-semibold"
               >
-                {d}
-              </button>
-            ))}
-          </div>
+                <option value="todos">Todos los Niveles</option>
+                <option value="Parvularia">Parvularia</option>
+                <option value="Basica">Educación Básica</option>
+                <option value="Media">Educación Media</option>
+                <option value="EPJA">EPJA (Adultos)</option>
+              </select>
+            </div>
 
-          {/* Segmentador Franja Horaria */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-bold text-slate-600 text-xs uppercase mr-1">Franja:</span>
-            <button
-              onClick={() => setJornadaFiltro('todas')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                jornadaFiltro === 'todas'
-                  ? 'bg-slate-800 text-white shadow-2xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-              }`}
-            >
-              Todos
-            </button>
-            <button
-              onClick={() => setJornadaFiltro('manana')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                jornadaFiltro === 'manana'
-                  ? 'bg-emerald-600 text-white font-bold shadow-2xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-              }`}
-            >
-              Mañana (1 a 6)
-            </button>
-            <button
-              onClick={() => setJornadaFiltro('tarde')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                jornadaFiltro === 'tarde'
-                  ? 'bg-purple-600 text-white font-bold shadow-2xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-              }`}
-            >
-              Tarde (7 a 10)
-            </button>
-            <button
-              onClick={() => setJornadaFiltro('epja')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                jornadaFiltro === 'epja'
-                  ? 'bg-amber-600 text-white font-bold shadow-2xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
-              }`}
-            >
-              EPJA (Vespertino)
-            </button>
-          </div>
-        </div>
+            <div className="flex items-center gap-2">
+              <label className="font-bold text-slate-700">Actividad:</label>
+              <select
+                value={tipoActividadFiltro}
+                onChange={(e) => setTipoActividadFiltro(e.target.value)}
+                className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 text-slate-800 font-medium"
+              >
+                <option value="todos">Todas las Actividades</option>
+                <option value="CLASE_REGULAR">Solo Clases Regulares</option>
+                <option value="CO_DOCENCIA">Solo Co-Docencia PIE</option>
+                <option value="AULA_RECURSOS">Solo Aula de Recursos (AR)</option>
+                <option value="ELECTIVO">Solo Electivos (3°/4°)</option>
+                <option value="TRABAJO_COLABORATIVO">Solo Colaborativo Dec. 170</option>
+                <option value="LEY_20903">Solo Ley 20.903</option>
+                <option value="TRABAJO_PEDAGOGICO">Solo Trabajo Pedagógico</option>
+              </select>
+            </div>
 
-        {/* Convenciones / Leyenda Visual */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-          <span className="font-bold text-slate-500 text-[11px] uppercase">Convenciones:</span>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-pink-500 ring-2 ring-pink-200" />
-            <span className="text-slate-700 font-medium">Parvularia</span>
+            <span className="text-[11px] text-slate-500 ml-auto">
+              Vista global de toda la escuela · Usa <strong>Por Curso</strong> o <strong>Por Docente</strong> para revisión limpia.
+            </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-indigo-500 ring-2 ring-indigo-200" />
-            <span className="text-slate-700 font-medium">Electivo 3°/4°</span>
+        )}
+
+        {/* Panel Colapsable: Día / Franja Horaria / Leyenda de Colores */}
+        {mostrarFiltrosExtra && (
+          <div className="pt-3 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-600 text-[11px] uppercase mr-1">Día:</span>
+                <button
+                  onClick={() => setDiaFiltro('todos')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    diaFiltro === 'todos'
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  Semana
+                </button>
+                {DIAS_SEMANA.map((d) => (
+                  <button
+                    key={d}
+                    onClick={() => setDiaFiltro(d)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      diaFiltro === d
+                        ? 'bg-indigo-600 text-white shadow-2xs font-bold'
+                        : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                    }`}
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-600 text-[11px] uppercase mr-1">Franja:</span>
+                <button
+                  onClick={() => setJornadaFiltro('todas')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    jornadaFiltro === 'todas'
+                      ? 'bg-slate-800 text-white shadow-2xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  Todas
+                </button>
+                <button
+                  onClick={() => setJornadaFiltro('manana')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    jornadaFiltro === 'manana'
+                      ? 'bg-emerald-600 text-white font-bold shadow-2xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  Mañana (1-6)
+                </button>
+                <button
+                  onClick={() => setJornadaFiltro('tarde')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    jornadaFiltro === 'tarde'
+                      ? 'bg-purple-600 text-white font-bold shadow-2xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  Tarde (7-10)
+                </button>
+                <button
+                  onClick={() => setJornadaFiltro('epja')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    jornadaFiltro === 'epja'
+                      ? 'bg-amber-600 text-white font-bold shadow-2xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  EPJA
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] px-1">
+              <span className="font-bold text-slate-500 uppercase">Colores:</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-slate-300" />Regular</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-purple-500" />Co-docencia PIE</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />Aula Recursos</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-indigo-500" />Electivo 3°/4°</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-sky-500" />Colaborativo</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-amber-500" />Ley 20.903</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-teal-500" />Trab. Pedagógico</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-pink-500" />Parvularia</span>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-purple-500 ring-2 ring-purple-200" />
-            <span className="text-slate-700 font-medium">Co-docencia PIE</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-emerald-200" />
-            <span className="text-slate-700 font-medium">Aula Recursos</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-sky-200" />
-            <span className="text-slate-700 font-medium">Colaborativo Dec. 170</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-amber-200" />
-            <span className="text-slate-700 font-medium">Ley 20.903</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-teal-500 ring-2 ring-teal-200" />
-            <span className="text-slate-700 font-medium">Trabajo Pedagógico</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-slate-300" />
-            <span className="text-slate-600">Clase Regular</span>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Tabla Visual Matricial de Horarios */}

@@ -141,6 +141,33 @@ class TimetableSolverService:
             return BLOQUES_MANANA
         return BLOQUES_COMPLETA
 
+    def _es_curso_basica_1_a_6(self, curso) -> bool:
+        """Retorna True si el curso pertenece a 1° a 6° Básico."""
+        if not curso:
+            return False
+        nivel_norm = (getattr(curso, "nivel", "") or "").strip().lower().replace("á", "a")
+        if nivel_norm != "basica":
+            return False
+        nombre_norm = (getattr(curso, "nombre", "") or "").strip().lower()
+        return any(
+            nombre_norm.startswith(pref)
+            for pref in (
+                "1°", "1º", "1 ",
+                "2°", "2º", "2 ",
+                "3°", "3º", "3 ",
+                "4°", "4º", "4 ",
+                "5°", "5º", "5 ",
+                "6°", "6º", "6 ",
+            )
+        )
+
+    def _es_lenguaje_o_matematica(self, asignatura: str) -> bool:
+        """Retorna True para Lenguaje y Comunicación / Lengua y Literatura / Matemática (excluye Inglés)."""
+        asig = (asignatura or "").strip().lower()
+        if "ingl" in asig or "extranjero" in asig:
+            return False
+        return ("lengua" in asig) or ("matem" in asig)
+
     def diagnosticar_conflictos(self) -> Dict[str, Any]:
         """
         Analiza todas las cargas, cursos, bandas electivas, grupos colaborativos y docentes
@@ -1377,6 +1404,87 @@ class TimetableSolverService:
                     exceso_co = model.NewIntVar(0, len(self.dias), f"exc_co_c{c.id}")
                     model.Add(exceso_co >= sum(dias_co) - 1)
                     penalizaciones.append(exceso_co * 25000)
+
+        # 3. Prioridad Pedagógica 1° a 6° Básico: Lenguaje y Matemática en Primeras Horas (Bloques 1 a 4: 08:00 - 11:20)
+        # Verifica capacidad disponible en Bloques 1-4 por curso y docente para aplicar restricción dura segura
+        # (garantizando 0% en Bloques 5-6 y Tarde cuando cabe, con respaldo blando si un docente tuviera bloqueos)
+        bloques_primeras_4 = set(BLOQUES_MANANA[:4])  # Bloques 1, 2, 3, 4 (08:00 - 11:20)
+        cargas_prio_1_6 = [
+            c for c in cargas
+            if self._es_curso_basica_1_a_6(c.curso) and self._es_lenguaje_o_matematica(c.asignatura)
+        ]
+
+        if cargas_prio_1_6:
+            prof_by_id = {p.id: p for p in profesores}
+            disp_b1_4_prof: Dict[int, int] = {}
+            for p in profesores:
+                if getattr(p, "jornada_laboral", "COMPLETA") == "VESPERTINA":
+                    disp_b1_4_prof[p.id] = 0
+                    continue
+                excl = set()
+                if getattr(p, "bloques_no_disponibles", None):
+                    for item in p.bloques_no_disponibles.split(","):
+                        item = item.strip()
+                        if "|" in item:
+                            d_e, b_e = item.split("|", 1)
+                            excl.add((d_e.strip(), b_e.strip()))
+                libres = 0
+                for d in self.dias:
+                    for b in BLOQUES_MANANA[:4]:
+                        bloqueado = any(
+                            d == d_e and (b.startswith(b_e + " ") or b.startswith(b_e + "(") or b.split("(")[0].strip() == b_e)
+                            for (d_e, b_e) in excl
+                        )
+                        if not bloqueado:
+                            libres += 1
+                disp_b1_4_prof[p.id] = libres
+
+            demanda_curso_prio: Dict[int, int] = {}
+            demanda_prof_prio: Dict[int, int] = {}
+            for c in cargas_prio_1_6:
+                tot_c = c.bloques_totales or c.bloques_requeridos or 4
+                co_c = min(c.bloques_co_docencia or 0, tot_c)
+                demanda_curso_prio[c.curso_id] = demanda_curso_prio.get(c.curso_id, 0) + tot_c
+                if c.profesor_regular_id:
+                    demanda_prof_prio[c.profesor_regular_id] = demanda_prof_prio.get(c.profesor_regular_id, 0) + tot_c
+                if c.profesor_pie_id and co_c > 0:
+                    demanda_prof_prio[c.profesor_pie_id] = demanda_prof_prio.get(c.profesor_pie_id, 0) + co_c
+
+            for c in cargas_prio_1_6:
+                cabe_curso = demanda_curso_prio.get(c.curso_id, 0) <= len(self.dias) * 4
+                cabe_reg = (not c.profesor_regular_id) or (
+                    demanda_prof_prio.get(c.profesor_regular_id, 0) <= disp_b1_4_prof.get(c.profesor_regular_id, 0)
+                )
+                cabe_pie = (not c.profesor_pie_id) or (
+                    demanda_prof_prio.get(c.profesor_pie_id, 0) <= disp_b1_4_prof.get(c.profesor_pie_id, 0)
+                )
+                aplicar_dura_b1_4 = cabe_curso and cabe_reg and cabe_pie
+
+                for d in self.dias:
+                    for b in self.get_bloques_curso_dia(c.curso, d):
+                        vars_slot = []
+                        if (c.id, d, b) in X_reg:
+                            vars_slot.append(X_reg[(c.id, d, b)])
+                        if (c.id, d, b) in X_co:
+                            vars_slot.append(X_co[(c.id, d, b)])
+                        if not vars_slot:
+                            continue
+
+                        if aplicar_dura_b1_4 and b not in bloques_primeras_4:
+                            # Restricción dura segura: 100% en Bloques 1 a 4 (08:00 - 11:20)
+                            for v_s in vars_slot:
+                                model.Add(v_s == 0)
+                            continue
+
+                        v_total = sum(vars_slot)
+                        if b.startswith("Bloque 1 ") or b.startswith("Bloque 2 "):
+                            recompensas.append(v_total * 12000)
+                        elif b.startswith("Bloque 3 ") or b.startswith("Bloque 4 "):
+                            recompensas.append(v_total * 6000)
+                        elif b.startswith("Bloque 5 ") or b.startswith("Bloque 6 "):
+                            penalizaciones.append(v_total * 18000)
+                        else:
+                            penalizaciones.append(v_total * 50000)
 
         # Optimizar función objetivo
         objetivo_total = sum(recompensas) - sum(penalizaciones)

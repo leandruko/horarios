@@ -30,6 +30,7 @@ from services.solver import TimetableSolverService
 from services.compliance import ComplianceValidatorService, BLOQUES_DIURNOS_ORDENADOS
 from services.excel_exporter import ExcelExportService
 from services.recommendations import RecommendationsService
+from services import updater as updater_service
 
 # Crear las tablas en SQLite y asegurar columnas nuevas
 Base.metadata.create_all(bind=engine)
@@ -2694,14 +2695,47 @@ def limpiar_toda_la_base_de_datos(db: Session = Depends(get_db)):
 
 
 # =============================================================================
+# ACTUALIZACIONES DESDE GITHUB (MODO ACTUALIZACIÓN SEGURA SIN BORRAR horarios.db)
+# =============================================================================
+@app.get("/sistema/verificar-actualizacion", tags=["Sistema"])
+def verificar_actualizacion_sistema(token: Optional[str] = None):
+    try:
+        return updater_service.verificar_actualizacion(token=token)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post("/sistema/aplicar-actualizacion", tags=["Sistema"])
+def aplicar_actualizacion_sistema(payload: Optional[Dict[str, Any]] = None):
+    token = (payload or {}).get("token") if isinstance(payload, dict) else None
+    try:
+        return updater_service.aplicar_actualizacion(token=token)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# =============================================================================
 # MONTAJE DE LA INTERFAZ WEB ESTÁTICA (DISTRIBUCIÓN FRONTEND NEXT.JS / PYINSTALLER)
 # =============================================================================
 bundle_base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-candidatos_static = [
+candidatos_static = []
+
+if getattr(sys, "frozen", False):
+    import shutil as _shutil
+    exe_static = os.path.join(os.path.dirname(sys.executable), "static")
+    bundle_static = os.path.join(bundle_base, "static")
+    if not os.path.exists(exe_static) and os.path.exists(bundle_static):
+        try:
+            _shutil.copytree(bundle_static, exe_static)
+        except Exception:
+            pass
+    candidatos_static.append(exe_static)
+
+candidatos_static.extend([
     os.path.join(bundle_base, "static"),
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "out"),
     os.path.join(bundle_base, "out"),
-]
+])
 STATIC_FRONTEND_DIR = next((d for d in candidatos_static if os.path.exists(d)), None)
 
 if STATIC_FRONTEND_DIR:

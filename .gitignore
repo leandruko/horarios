@@ -27,6 +27,10 @@ ENV/
 *.db-journal
 # Conservar la base de datos oficial institucional para clonación en otros equipos
 !backend/horarios.db
+# Respaldos locales y registro de versión de actualizaciones
+backend/backups/
+backups/
+.version_actual.json
 
 # Testing y caché de herramientas Python
 .pytest_cache/
