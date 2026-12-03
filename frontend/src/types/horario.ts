@@ -44,6 +44,7 @@ export interface Profesor {
   jornada_laboral?: JornadaLaboral;
   bloques_no_disponibles?: string;
   beneficio_epja_ingreso_tardio?: boolean;
+  asiste_consejo_profesores?: boolean;
   horas_contrato: number;
   horas_ley_20903: number;
   horas_coordinacion: number;

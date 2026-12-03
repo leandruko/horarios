@@ -15,9 +15,12 @@ import threading
 import time
 import json
 from datetime import datetime
+import os
+import sys
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session, joinedload
 
 from database import engine, Base, get_db, ejecutar_migraciones
@@ -47,9 +50,28 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Middleware ASGI puro para enrutar llamadas relativas /api-backend/* a los endpoints directos de FastAPI
+class ApiBackendPrefixMiddleware:
+    def __init__(self, app):
+        self.app = app
 
-@app.get("/", tags=["General"])
-def root():
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = scope.get("path", "")
+            if path == "/api-backend" or path.startswith("/api-backend/"):
+                new_path = path[len("/api-backend"):] or "/"
+                scope = dict(scope)
+                scope["path"] = new_path
+                raw_path = scope.get("raw_path")
+                if raw_path and raw_path.startswith(b"/api-backend"):
+                    scope["raw_path"] = raw_path[len(b"/api-backend"):] or b"/"
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(ApiBackendPrefixMiddleware)
+
+@app.get("/api/info", tags=["General"])
+def info_sistema():
     return {
         "sistema": "Sistema de Horarios Escolares con Co-Docencia PIE, Electivos y Ley 20.903",
         "niveles_soportados": ["Básica", "Media", "EPJA"],
@@ -307,6 +329,7 @@ def crear_profesor(profesor: schemas.ProfesorCreate, db: Session = Depends(get_d
         jornada_laboral=profesor.jornada_laboral or "COMPLETA",
         bloques_no_disponibles=profesor.bloques_no_disponibles,
         beneficio_epja_ingreso_tardio=profesor.beneficio_epja_ingreso_tardio if profesor.beneficio_epja_ingreso_tardio is not None else False,
+        asiste_consejo_profesores=profesor.asiste_consejo_profesores if profesor.asiste_consejo_profesores is not None else True,
     )
     db.add(db_profesor)
     db.commit()
@@ -382,6 +405,14 @@ def actualizar_profesor(
     prof.bloques_no_disponibles = profesor_in.bloques_no_disponibles
     if profesor_in.beneficio_epja_ingreso_tardio is not None:
         prof.beneficio_epja_ingreso_tardio = profesor_in.beneficio_epja_ingreso_tardio
+    if profesor_in.asiste_consejo_profesores is not None:
+        prof.asiste_consejo_profesores = profesor_in.asiste_consejo_profesores
+        if prof.asiste_consejo_profesores is False:
+            # Si se desmarca, eliminar de inmediato el bloque de Consejo de Profesores si existía en su horario
+            db.query(models.HorarioGenerado).filter(
+                models.HorarioGenerado.profesor_id == prof.id,
+                models.HorarioGenerado.tipo_actividad == "CONSEJO_PROFESORES"
+            ).delete()
     db.commit()
     db.refresh(prof)
     return enriquecer_profesor(prof, db)
@@ -2245,7 +2276,7 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         {"nombre": "Michel Llévenes Flores (mllevenes@alafken.cl)", "tipo": "Regular", "horas_contrato": 36, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Yarela Alarcón Castillo (yalarcon@alafken.cl)", "tipo": "Regular", "horas_contrato": 22, "horas_ley_20903": 3, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Daniel Lavanderos Fernández (dlavanderos@alafken.cl)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
-        {"nombre": "Cristian Alegría Marchant (calegria@alafken.cl)", "tipo": "Regular", "horas_contrato": 14, "horas_ley_20903": 2, "horas_coordinacion": 1, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
+        {"nombre": "Cristian Alegría Marchant (calegria@alafken.cl)", "tipo": "Regular", "horas_contrato": 14, "horas_ley_20903": 2, "horas_coordinacion": 1, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None, "asiste_consejo_profesores": False},
         {"nombre": "Nicolás Hermosilla (nhermosilla@alafken.cl)", "tipo": "Regular", "horas_contrato": 12, "horas_ley_20903": 2, "horas_coordinacion": 1, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Gabriela Utreras Opazo (gutreras@alafken.cl)", "tipo": "Regular", "horas_contrato": 34, "horas_ley_20903": 4, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 3, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
         {"nombre": "Robinson Faúndez Araneda (rfaundez@alafken.cl - Jefe 7°B)", "tipo": "Regular", "horas_contrato": 36, "horas_ley_20903": 5, "horas_coordinacion": 2, "horas_atencion_apoderados": 1, "horas_trabajo_pedagogico": 2, "jornada_laboral": "COMPLETA", "bloques_no_disponibles": None},
@@ -2297,6 +2328,8 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
         {"nombre": "2° Medio", "nivel": "Media", "jornada": "COMPLETA"},
         {"nombre": "3° Medio", "nivel": "Media", "jornada": "COMPLETA"},
         {"nombre": "4° Medio", "nivel": "Media", "jornada": "COMPLETA"},
+        {"nombre": "EPJA Nivel 1", "nivel": "EPJA", "jornada": "VESPERTINA", "sala": "Sala EPJA 1"},
+        {"nombre": "EPJA Nivel 2", "nivel": "EPJA", "jornada": "VESPERTINA", "sala": "Sala EPJA 2"},
     ]
     c_map = {}
     cursos_objs = []
@@ -2658,3 +2691,27 @@ def limpiar_toda_la_base_de_datos(db: Session = Depends(get_db)):
     db.query(models.Materia).delete()
     db.commit()
     return {"message": "Toda la base de datos ha sido limpiada exitosamente."}
+
+
+# =============================================================================
+# MONTAJE DE LA INTERFAZ WEB ESTÁTICA (DISTRIBUCIÓN FRONTEND NEXT.JS / PYINSTALLER)
+# =============================================================================
+bundle_base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+candidatos_static = [
+    os.path.join(bundle_base, "static"),
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "out"),
+    os.path.join(bundle_base, "out"),
+]
+STATIC_FRONTEND_DIR = next((d for d in candidatos_static if os.path.exists(d)), None)
+
+if STATIC_FRONTEND_DIR:
+    app.mount("/", StaticFiles(directory=STATIC_FRONTEND_DIR, html=True), name="frontend-estatico")
+else:
+    @app.get("/", tags=["General"])
+    def fallback_root():
+        return {
+            "sistema": "Sistema de Horarios Escolares con Co-Docencia PIE, Electivos y Ley 20.903",
+            "frontend_compilado": "No detectado (ejecuta npm run build en frontend)",
+            "docs": "/docs",
+        }
+

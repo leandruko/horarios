@@ -25,6 +25,8 @@ ENV/
 *.sqlite
 *.sqlite3
 *.db-journal
+# Conservar la base de datos oficial institucional para clonación en otros equipos
+!backend/horarios.db
 
 # Testing y caché de herramientas Python
 .pytest_cache/
@@ -34,6 +36,9 @@ ENV/
 htmlcov/
 dist/
 build/
+dist_exe/
+build_exe/
+*.spec
 *.egg-info/
 
 # ==========================================

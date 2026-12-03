@@ -88,6 +88,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   const [nuevoProfJornada, setNuevoProfJornada] = useState<'COMPLETA' | 'MAÑANA' | 'TARDE' | 'VESPERTINA'>('COMPLETA');
   const [nuevoProfBloquesNoDisp, setNuevoProfBloquesNoDisp] = useState<string>('');
   const [nuevoProfBeneficioEpja, setNuevoProfBeneficioEpja] = useState<boolean>(false);
+  const [nuevoProfAsisteConsejo, setNuevoProfAsisteConsejo] = useState<boolean>(true);
   const [nuevoProfHoras, setNuevoProfHoras] = useState<number>(38);
   const [nuevoProfLey, setNuevoProfLey] = useState<number>(4);
   const [nuevoProfCoord, setNuevoProfCoord] = useState<number>(2);
@@ -102,6 +103,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
     jornada_laboral: 'COMPLETA' | 'MAÑANA' | 'TARDE' | 'VESPERTINA';
     bloques_no_disponibles: string;
     beneficio_epja_ingreso_tardio: boolean;
+    asiste_consejo_profesores: boolean;
     horas_contrato: number;
     minutos_lectivos_manual: number | null;
     minutos_ley_20903: number;
@@ -332,6 +334,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           jornada_laboral: nuevoProfJornada,
           bloques_no_disponibles: nuevoProfBloquesNoDisp.trim() || null,
           beneficio_epja_ingreso_tardio: nuevoProfBeneficioEpja,
+          asiste_consejo_profesores: nuevoProfAsisteConsejo,
           horas_contrato: Number(nuevoProfHoras),
           horas_ley_20903: Number(nuevoProfLey),
           horas_coordinacion: Number(nuevoProfCoord),
@@ -342,6 +345,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       if (!res.ok) throw new Error('Error al registrar docente.');
       setNuevoProfNombre('');
       setNuevoProfBloquesNoDisp('');
+      setNuevoProfAsisteConsejo(true);
       setAlerta({ tipo: 'exito', mensaje: 'Docente registrado con su disponibilidad y jornada.' });
       await cargarTodo();
     } catch (err: any) {
@@ -357,6 +361,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       jornada_laboral: (p.jornada_laboral as any) || 'COMPLETA',
       bloques_no_disponibles: p.bloques_no_disponibles || '',
       beneficio_epja_ingreso_tardio: p.beneficio_epja_ingreso_tardio === true,
+      asiste_consejo_profesores: p.asiste_consejo_profesores !== false,
       horas_contrato: p.horas_contrato ?? 38,
       minutos_lectivos_manual: p.minutos_lectivos_manual ?? null,
       minutos_ley_20903: p.minutos_ley_20903 ?? (p.horas_ley_20903 || 0) * MINUTOS_POR_BLOQUE,
@@ -384,6 +389,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           jornada_laboral: editProfForm.jornada_laboral,
           bloques_no_disponibles: editProfForm.bloques_no_disponibles.trim() || null,
           beneficio_epja_ingreso_tardio: editProfForm.beneficio_epja_ingreso_tardio,
+          asiste_consejo_profesores: editProfForm.asiste_consejo_profesores,
           horas_contrato: Number(editProfForm.horas_contrato),
           horas_ley_20903: Math.max(0, Math.min(6, Math.round(editProfForm.minutos_ley_20903 / MINUTOS_POR_BLOQUE))),
           horas_coordinacion: Math.max(0, Math.min(3, Math.round(editProfForm.minutos_coordinacion / MINUTOS_POR_BLOQUE))),
@@ -1904,7 +1910,22 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 </span>
               </div>
 
-              <div className="pt-1">
+              <div className="pt-1 space-y-2">
+                <label className="flex items-start gap-2.5 cursor-pointer bg-indigo-50/80 border border-indigo-200/90 p-2.5 rounded-xl text-xs font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={nuevoProfAsisteConsejo}
+                    onChange={(e) => setNuevoProfAsisteConsejo(e.target.checked)}
+                    className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <div>
+                    <span className="block font-bold text-indigo-950">Asiste a Consejo de Profesores (Martes 16:30 - 18:30)</span>
+                    <span className="text-[11px] text-slate-600 font-normal leading-tight block mt-0.5">
+                      Activo por defecto. Si el docente está exento de asistir a consejo (ej. Cristian Alegría con 14h), desmarca esta opción para no asignarle este bloque ni mostrarlo en su horario.
+                    </span>
+                  </div>
+                </label>
+
                 <label className="flex items-start gap-2.5 cursor-pointer bg-amber-50/80 border border-amber-200/90 p-2.5 rounded-xl text-xs font-semibold text-slate-800">
                   <input
                     type="checkbox"
@@ -2207,6 +2228,17 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 <option value="TARDE">Tarde</option>
                                 <option value="VESPERTINA">Vespertina</option>
                               </select>
+                              <label className="flex items-center gap-1.5 text-[10px] font-semibold text-indigo-950 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded-lg cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editProfForm.asiste_consejo_profesores ?? true}
+                                  onChange={(e) =>
+                                    setEditProfForm({ ...editProfForm, asiste_consejo_profesores: e.target.checked })
+                                  }
+                                  className="rounded text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span>Asiste a Consejo de Profesores</span>
+                              </label>
                               <label className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-950 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg cursor-pointer">
                                 <input
                                   type="checkbox"
@@ -2248,6 +2280,11 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                               {p.beneficio_epja_ingreso_tardio === true && (
                                 <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
                                   Entrada Tardía
+                                </span>
+                              )}
+                              {p.asiste_consejo_profesores === false && (
+                                <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-300" title="Docente exento de asistir a Consejo de Profesores (Martes 16:30 - 18:30)">
+                                  Exento Consejo
                                 </span>
                               )}
                             </div>

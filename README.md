@@ -37,7 +37,34 @@ Donde $X_{c, d, b} = 1$ si la carga académica $c$ es impartida en el día $d$ y
 
 ---
 
-## 🚀 Puesta en Marcha Local
+## 🚀 Puesta en Marcha Rápida para Revisión (1 Clic desde GitHub ZIP)
+
+Cualquier usuario puede descargar este repositorio como ZIP desde GitHub (**Code -> Download ZIP**), descomprimirlo y probar el sistema **sin necesidad de instalar Node.js ni ejecutar comandos manuales**.
+
+### Opción 1: Ejecutar desde el ZIP de GitHub (Recomendada)
+1. Descarga el proyecto (botón verde **Code -> Download ZIP**) y descomprime la carpeta.
+2. Haz doble clic en **`EJECUTAR_HORARIOS.bat`**.
+3. **¿Qué ocurre automáticamente?**
+   - Si falta Python en el computador, el script intenta instalarlo con `winget` o abre el enlace oficial de descarga.
+   - La primera vez crea el entorno virtual `.venv` e instala las librerías de Python automáticamente (~1 minuto). **No necesita Node.js** porque la interfaz web ya viene precompilada en `backend/static/`.
+   - Inicia el sistema y abre automáticamente tu navegador en `http://127.0.0.1:8000` (o un puerto libre cercano) con toda la base de datos lista.
+   - Al terminar, simplemente cierra la ventana de la consola o presiona `Ctrl + C`.
+
+### Opción 2: Generar Ejecutable `.exe` Portable (Cero instalaciones en el PC destino)
+Si deseas entregar el sistema a un usuario que **no tiene ni Python ni Node.js**:
+1. En tu PC de desarrollo, haz doble clic en **`compilar_exe.bat`**.
+2. Esto generará la carpeta portable **`dist_exe/Horarios_ALafken/`** con el ejecutable **`Horarios_ALafken.exe`** y su base de datos `horarios.db`.
+3. Comprime la carpeta `dist_exe/Horarios_ALafken` en un `.zip` y compártela (pendrive, Drive, correo). El usuario solo descomprime y hace doble clic en `Horarios_ALafken.exe`.
+
+### Scripts Incluidos
+- `EJECUTAR_HORARIOS.bat`: Único archivo necesario para instalar (la 1ra vez) y ejecutar el sistema en 1 clic (sin Node.js).
+- `compilar_exe.bat`: Empaqueta la aplicación completa en `dist_exe/Horarios_ALafken/Horarios_ALafken.exe`.
+- `actualizar_interfaz.bat`: Recompila `frontend/` y actualiza `backend/static/` tras editar la interfaz React/Next.js.
+- `iniciar_desarrollo.bat`: Levanta Backend (`8000`) y Frontend con Hot Reload (`3000`) para programar cambios.
+
+---
+
+## 🛠️ Puesta en Marcha Manual (Desarrollo)
 
 ### 1. Backend (FastAPI + OR-Tools)
 

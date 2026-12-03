@@ -40,8 +40,8 @@ CARGAS_OFICIALES_MINEDUC: Dict[str, int] = {
     "2° Medio": 44,
     "3° Medio": 42,
     "4° Medio": 42,
-    "EPJA Nivel 1": 20,
-    "EPJA Nivel 2": 20,
+    "EPJA Nivel 1": 11,
+    "EPJA Nivel 2": 11,
 }
 
 BLOQUES_DIURNOS_ORDENADOS: List[str] = [
@@ -55,6 +55,12 @@ BLOQUES_DIURNOS_ORDENADOS: List[str] = [
     "Bloque 8 (14:40 - 15:25)",
     "Bloque 9 (15:25 - 16:10)",
     "Bloque 10 Tarde (16:10 - 16:55)",
+]
+
+BLOQUES_EPJA_ORDENADOS: List[str] = [
+    "Bloque 11 EPJA (17:00 - 18:30)",
+    "Bloque 12 EPJA (18:40 - 20:10)",
+    "Bloque 13 EPJA (20:20 - 21:50)",
 ]
 
 
@@ -175,7 +181,7 @@ class ComplianceValidatorService:
             blqs_electivos = bandas_bloques_curso.get(c.id, 0)
             total_blqs_curso = blqs_curso_directos + blqs_electivos
 
-            meta_oficial = CARGAS_OFICIALES_MINEDUC.get(c.nombre, 38 if c.nivel == "Basica" else 42)
+            meta_oficial = CARGAS_OFICIALES_MINEDUC.get(c.nombre, 38 if c.nivel == "Basica" else (11 if c.nivel == "EPJA" else 42))
             cobertura_pct = round(min(100.0, (total_blqs_curso / meta_oficial) * 100), 1) if meta_oficial > 0 else 100
 
             # Verificar continuidad de jornada del estudiante (cero ventanas intermedias)
@@ -188,11 +194,16 @@ class ComplianceValidatorService:
             bloques_ocupados = set((h.dia, h.bloque) for h in bloques_curso_todos)
 
             huecos_estudiantes = 0
-            for dia in ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"]:
-                blqs_dia = [b for (d, b) in bloques_ocupados if d == dia and b in BLOQUES_DIURNOS_ORDENADOS]
+            bloques_ordenados_eval = (
+                BLOQUES_EPJA_ORDENADOS
+                if c.nivel == "EPJA" or c.jornada == "VESPERTINA"
+                else BLOQUES_DIURNOS_ORDENADOS
+            )
+            for dia in ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"]:
+                blqs_dia = [b for (d, b) in bloques_ocupados if d.replace("é", "e") == dia.replace("é", "e") and b in bloques_ordenados_eval]
                 if not blqs_dia:
                     continue
-                idxs = [BLOQUES_DIURNOS_ORDENADOS.index(b) for b in blqs_dia]
+                idxs = [bloques_ordenados_eval.index(b) for b in blqs_dia]
                 for i in range(min(idxs), max(idxs)):
                     if i not in idxs:
                         huecos_estudiantes += 1
@@ -274,7 +285,9 @@ class ComplianceValidatorService:
         h_consejo_parvularia = [h for h in horarios if h.tipo_actividad == "CONSEJO_PARVULARIA"]
         profs_con_consejo = {h.profesor_id for h in (h_consejo_general + h_consejo_parvularia) if h.profesor_id}
         total_profs_colegio = len(profesores)
-        participacion_consejo_pct = round((len(profs_con_consejo) / total_profs_colegio) * 100, 1) if total_profs_colegio > 0 else 100
+        profs_obligados = [p for p in profesores if getattr(p, "asiste_consejo_profesores", True) is not False]
+        total_profs_obligados = len(profs_obligados)
+        participacion_consejo_pct = round((len(profs_con_consejo) / total_profs_obligados) * 100, 1) if total_profs_obligados > 0 else 100
 
         dia_bloque_consejo = "Martes 16:30-18:30 (Básica/Media) y Jueves 15:55-17:00 (Parvularia Quincenal)"
         cumple_consejo = participacion_consejo_pct >= 95.0

@@ -86,8 +86,9 @@ BLOQUES_DIURNOS: List[str] = [
 ]
 
 BLOQUES_EPJA: List[str] = [
-    "Bloque 11 EPJA (18:00 - 19:00)",
-    "Bloque 12 EPJA (19:15 - 20:15)",
+    "Bloque 11 EPJA (17:00 - 18:30)",
+    "Bloque 12 EPJA (18:40 - 20:10)",
+    "Bloque 13 EPJA (20:20 - 21:50)",
 ]
 
 # Bloques Institucionales Inamovibles para Docentes
@@ -117,7 +118,12 @@ class TimetableSolverService:
         nivel = (getattr(curso, "nivel", "") or "").strip()
 
         if nivel == "EPJA" or jornada == "VESPERTINA":
-            return self.bloques_epja
+            # Estructura oficial EPJA (Bloques de 90 min):
+            # Lunes: 3 bloques (17:00-18:30, 18:40-20:10, 20:20-21:50)
+            # Martes a Viernes: 2 bloques (17:00-18:30, 18:40-20:10)
+            if dia == "Lunes":
+                return self.bloques_epja
+            return self.bloques_epja[:2]
 
         if nivel == "Parvularia":
             if jornada == "TARDE" or "Pre" in nombre:
@@ -1277,7 +1283,8 @@ class TimetableSolverService:
         # Como toda la planta de Básica y Media asiste al Consejo, premiar que tengan clases continuas en la tarde
         for p in profesores:
             es_parv = any(k in p.nombre.lower() for k in ("rossie", "romina", "lemus", "dunn"))
-            if not es_parv:
+            no_asiste = getattr(p, "asiste_consejo_profesores", True) is False
+            if not es_parv and not no_asiste:
                 for b_tarde in ("Bloque 7 (13:55 - 14:40)", "Bloque 8 (14:40 - 15:25)", "Bloque 9 (15:25 - 16:10)"):
                     for c in cargas:
                         if c.profesor_regular_id == p.id and (c.id, "Martes", b_tarde) in X_reg:
@@ -1507,6 +1514,10 @@ class TimetableSolverService:
             es_parvularia = any(k in p.nombre.lower() for k in ("rossie", "romina", "lemus", "dunn"))
             if es_parvularia:
                 continue  # Excluidas del Consejo General de los Martes
+
+            # Si el docente no asiste a consejo de profesores (desmarcado en su ficha), no se le asigna
+            if getattr(p, "asiste_consejo_profesores", True) is False:
+                continue
 
             h_consejo = HorarioGenerado(
                 profesor_id=p.id,

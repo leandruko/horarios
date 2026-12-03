@@ -44,6 +44,11 @@ class ProfesorBase(BaseModel):
         example=False,
         description="Beneficio para docentes EPJA: evita programar clases a primera hora (08:00 - 09:30) y prioriza electivos/talleres en la tarde",
     )
+    asiste_consejo_profesores: Optional[bool] = Field(
+        default=True,
+        example=True,
+        description="Si el docente debe asistir al Consejo de Profesores institucional (Martes 16:30 - 18:30)",
+    )
 
 
 class ProfesorCreate(ProfesorBase):

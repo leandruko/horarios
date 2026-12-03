@@ -1226,6 +1226,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                   <th className="p-2.5 border-b text-center bg-teal-50 text-teal-900 border-r border-teal-100">Trab. Pedagógico</th>
                   <th className="p-2.5 border-b text-center bg-sky-50 text-sky-900 border-r border-sky-100">Colaborativo PIE</th>
                   <th className="p-2.5 border-b text-center bg-emerald-50 text-emerald-900 border-r border-emerald-100">Recreo</th>
+                  <th className="p-2.5 border-b text-center bg-indigo-50 text-indigo-900 border-r border-indigo-100" title="Asiste a Consejo de Profesores (Martes 16:30 - 18:30). Desmarcar para docentes exentos (ej. Cristian Alegría)">Consejo</th>
                   <th className="p-2.5 border-b text-center bg-amber-50 text-amber-900 border-r border-amber-100" title="Activa entrada tardía (evita clases 08:00 a 09:30) para docentes con EPJA/Vespertina">EPJA Tardía</th>
                   <th className="p-2.5 border-b text-center bg-slate-100 border-r border-slate-200">Total / Estado</th>
                   <th className="p-2.5 border-b text-right bg-slate-100">Acciones</th>
@@ -1411,6 +1412,21 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                             )
                           )
                         )}
+                      </td>
+                      <td className="p-2 text-center bg-indigo-50/40 border-r border-indigo-100/70" title="Asiste a Consejo de Profesores (Martes 16:30 - 18:30)">
+                        <input
+                          type="checkbox"
+                          checked={p.asiste_consejo_profesores !== false}
+                          onChange={(e) => {
+                            const val = e.target.checked;
+                            setProfesores((prev) =>
+                              prev.map((item) =>
+                                item.id === p.id ? { ...item, asiste_consejo_profesores: val } : item
+                              )
+                            );
+                          }}
+                          className="rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                        />
                       </td>
                       <td className="p-2 text-center bg-amber-50/40 border-r border-amber-100/70" title="Activar beneficio de entrada tardía EPJA">
                         <input

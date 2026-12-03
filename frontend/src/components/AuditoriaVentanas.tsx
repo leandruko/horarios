@@ -37,8 +37,9 @@ export const BLOQUE_CONSEJO_PROFESORES = 'Consejo de Profesores (16:30 - 18:30)'
 export const BLOQUE_CONSEJO_PARVULARIA = 'Consejo Técnico Parvularia (15:55 - 17:00)';
 
 const BLOQUES_EPJA = [
-  'Bloque 11 EPJA (18:00 - 19:00)',
-  'Bloque 12 EPJA (19:15 - 20:15)',
+  'Bloque 11 EPJA (17:00 - 18:30)',
+  'Bloque 12 EPJA (18:40 - 20:10)',
+  'Bloque 13 EPJA (20:20 - 21:50)',
 ];
 
 const BLOQUES_ORDENADOS = [...BLOQUES_DIURNOS, BLOQUE_CONSEJO_PARVULARIA, BLOQUE_CONSEJO_PROFESORES, ...BLOQUES_EPJA];

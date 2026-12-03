@@ -4,13 +4,30 @@ Configuración de la conexión a la base de datos SQLite utilizando SQLAlchemy O
 """
 
 import os
+import sys
+import shutil
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
-# URL para base de datos SQLite local (siempre apunta a backend/horarios.db)
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# Configuración de ruta de base de datos SQLite
+if getattr(sys, "frozen", False):
+    # En modo ejecutable (.exe empaquetado con PyInstaller)
+    EXE_DIR = os.path.dirname(sys.executable)
+    db_path = os.path.join(EXE_DIR, "horarios.db")
+    # Si la base de datos no existe en la carpeta del ejecutable, copiar la plantilla incluida en el bundle
+    bundle_db = os.path.join(getattr(sys, "_MEIPASS", EXE_DIR), "horarios.db")
+    if not os.path.exists(db_path) and os.path.exists(bundle_db):
+        try:
+            shutil.copy2(bundle_db, db_path)
+        except Exception as e:
+            print("No se pudo copiar plantilla horarios.db:", e)
+    BASE_DIR = EXE_DIR
+else:
+    # Modo desarrollo normal
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{os.path.join(BASE_DIR, 'horarios.db')}"
 
 # connect_args={"check_same_thread": False} es necesario para SQLite en FastAPI (hilos concurrentes)
@@ -57,6 +74,10 @@ def ejecutar_migraciones():
                     conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_recreo INTEGER DEFAULT 170"))
                 if "beneficio_epja_ingreso_tardio" not in cols_prof:
                     conn.execute(text("ALTER TABLE profesores ADD COLUMN beneficio_epja_ingreso_tardio BOOLEAN DEFAULT 0"))
+                if "asiste_consejo_profesores" not in cols_prof:
+                    conn.execute(text("ALTER TABLE profesores ADD COLUMN asiste_consejo_profesores BOOLEAN DEFAULT 1"))
+                    # Por requerimiento institucional, Cristian Alegría (14h) está exento de Consejo
+                    conn.execute(text("UPDATE profesores SET asiste_consejo_profesores = 0 WHERE nombre LIKE '%Cristian Alegr%'"))
         except Exception as e:
             print("Migracion profesores advertencia:", e)
 
@@ -79,6 +100,16 @@ def ejecutar_migraciones():
                     conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN posicion_anterior_bloque VARCHAR(50)"))
         except Exception as e:
             print("Migracion horarios_generados advertencia:", e)
+
+        try:
+            cursos_res = conn.execute(text("SELECT nombre FROM cursos")).fetchall()
+            cursos_nombres = [r[0] for r in cursos_res]
+            if "EPJA Nivel 1" not in cursos_nombres:
+                conn.execute(text("INSERT INTO cursos (nombre, nivel, jornada, sala) VALUES ('EPJA Nivel 1', 'EPJA', 'VESPERTINA', 'Sala EPJA 1')"))
+            if "EPJA Nivel 2" not in cursos_nombres:
+                conn.execute(text("INSERT INTO cursos (nombre, nivel, jornada, sala) VALUES ('EPJA Nivel 2', 'EPJA', 'VESPERTINA', 'Sala EPJA 2')"))
+        except Exception as e:
+            print("Migracion cursos EPJA advertencia:", e)
         conn.commit()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

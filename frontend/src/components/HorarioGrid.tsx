@@ -42,8 +42,9 @@ export const BLOQUE_CONSEJO_PROFESORES = 'Consejo de Profesores (16:30 - 18:30)'
 export const BLOQUE_CONSEJO_PARVULARIA = 'Consejo Técnico Parvularia (15:55 - 17:00)';
 
 const BLOQUES_EPJA = [
-  'Bloque 11 EPJA (18:00 - 19:00)',
-  'Bloque 12 EPJA (19:15 - 20:15)',
+  'Bloque 11 EPJA (17:00 - 18:30)',
+  'Bloque 12 EPJA (18:40 - 20:10)',
+  'Bloque 13 EPJA (20:20 - 21:50)',
 ];
 
 const BLOQUES_ORDENADOS = [
@@ -1204,7 +1205,11 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           } else if (bloque === BLOQUE_CONSEJO_PROFESORES) {
             separadorSuperior = `<tr class="recreo-row" style="background:#e0e7ff !important; color:#312e81; font-weight:bold;"><td>16:30 - 18:30</td><td colspan="5">CONSEJO DE PROFESORES • REUNIÓN GENERAL DOCENTE (MARTES)</td></tr>`;
           } else if (bloque.includes('Bloque 11 EPJA')) {
-            separadorSuperior = `<tr class="recreo-row" style="background:#1e293b !important; color:#fde68a;"><td>18:00 - 20:15</td><td colspan="5">JORNADA VESPERTINA — EPJA</td></tr>`;
+            separadorSuperior = `<tr class="recreo-row" style="background:#1e293b !important; color:#fde68a;"><td>17:00 - 21:50</td><td colspan="5">JORNADA VESPERTINA — EPJA (BLOQUES DE 90 MINUTOS)</td></tr>`;
+          } else if (bloque.includes('Bloque 12 EPJA')) {
+            separadorSuperior = `<tr class="recreo-row" style="background:#f1f5f9 !important; color:#475569; font-size:11px;"><td>18:30 - 18:40</td><td colspan="5">RECREO INTERMEDIO (10 MINUTOS)</td></tr>`;
+          } else if (bloque.includes('Bloque 13 EPJA')) {
+            separadorSuperior = `<tr class="recreo-row" style="background:#f1f5f9 !important; color:#475569; font-size:11px;"><td>20:10 - 20:20</td><td colspan="5">RECREO NOCTURNO (10 MINUTOS)</td></tr>`;
           }
 
           const celdasDias = DIAS_SEMANA.map((dia) => {
@@ -2239,7 +2244,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                   : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
               }`}
             >
-              EPJA (11-12)
+              EPJA (Vespertino)
             </button>
           </div>
         </div>
@@ -2409,16 +2414,46 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                     {esPrimerEpja && (
                       <tr className="bg-slate-800 text-amber-300 border-y-2 border-amber-400">
                         <td className="py-2.5 px-3 text-center bg-slate-900 border-r border-slate-700">
-                          <span className="font-extrabold text-amber-300 text-xs block">18:00 - 20:15</span>
-                          <span className="text-[10px] font-bold text-amber-400/80">NOCTURNO</span>
+                          <span className="font-extrabold text-amber-300 text-xs block">17:00 - 21:50</span>
+                          <span className="text-[10px] font-bold text-amber-400/80">VESPERTINO</span>
                         </td>
                         <td
                           colSpan={diasVisibles.length}
                           className="py-2.5 px-4 text-xs font-bold uppercase tracking-wider text-center bg-slate-950 text-slate-100"
                         >
                           <div className="flex items-center justify-center gap-2">
-                            <span>Jornada Vespertina — EPJA (Educación de Jóvenes y Adultos: 18:00 - 20:15)</span>
+                            <span>Jornada Vespertina — EPJA (Educación de Personas Jóvenes y Adultas • Bloques de 90 min)</span>
                           </div>
+                        </td>
+                      </tr>
+                    )}
+
+                    {/* RECREO INTERMEDIO EPJA (18:30 - 18:40) */}
+                    {bloque.includes('Bloque 12 EPJA') && (
+                      <tr className="bg-slate-100/90 text-slate-600 border-y border-slate-200">
+                        <td className="py-1 px-3 text-center bg-slate-200/80 border-r border-slate-300">
+                          <span className="text-[11px] font-bold text-slate-700">18:30 - 18:40</span>
+                        </td>
+                        <td
+                          colSpan={diasVisibles.length}
+                          className="py-1 px-4 text-[11px] font-semibold text-slate-500 uppercase tracking-wider text-center"
+                        >
+                          Recreo Intermedio (10 minutos)
+                        </td>
+                      </tr>
+                    )}
+
+                    {/* RECREO NOCTURNO EPJA (20:10 - 20:20) */}
+                    {bloque.includes('Bloque 13 EPJA') && (
+                      <tr className="bg-slate-100/90 text-slate-600 border-y border-slate-200">
+                        <td className="py-1 px-3 text-center bg-slate-200/80 border-r border-slate-300">
+                          <span className="text-[11px] font-bold text-slate-700">20:10 - 20:20</span>
+                        </td>
+                        <td
+                          colSpan={diasVisibles.length}
+                          className="py-1 px-4 text-[11px] font-semibold text-slate-500 uppercase tracking-wider text-center"
+                        >
+                          Recreo Nocturno (10 minutos)
                         </td>
                       </tr>
                     )}
