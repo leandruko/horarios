@@ -140,6 +140,7 @@ export interface HorarioItemDetallado {
   tipo_actividad: TipoActividadHorario;
   titulo: string;
   sala?: string | null;
+  bloque_fijo?: boolean;
   asignatura?: string;
   curso_id?: number | null;
   curso_nombre?: string | null;
@@ -207,4 +208,24 @@ export interface RecomendacionesResponse {
     total_ventanas_colegio?: number;
     bloques_separados_90m?: number;
   };
+}
+
+export interface PrechequeoProblema {
+  severidad: 'ERROR' | 'ADVERTENCIA';
+  categoria: 'CURSO' | 'DOCENTE' | 'ELECTIVO' | 'BLOQUE_FIJO' | 'PIE' | string;
+  titulo: string;
+  detalle: string;
+  solucion: string;
+  seccion_destino: 'cursos' | 'docentes' | 'cargas' | 'electivos' | 'horarios' | string;
+  entidad_id?: number | null;
+}
+
+export interface PrechequeoResponse {
+  factible_preliminar: boolean;
+  total_errores: number;
+  total_advertencias: number;
+  bloques_fijos_count: number;
+  errores_criticos: string[];
+  advertencias: string[];
+  problemas: PrechequeoProblema[];
 }

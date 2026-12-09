@@ -22,6 +22,7 @@ from models import (
     BandaElectiva,
     BandaElectivaItem,
     HorarioGenerado,
+    SalaCompartida,
 )
 
 # Estructura temporal completa: Diurna (Bloques 1 a 10) y Vespertina EPJA (Bloques 11 y 12)
@@ -168,6 +169,45 @@ class TimetableSolverService:
             return False
         return ("lengua" in asig) or ("matem" in asig)
 
+    def _resolver_espacio_clase(self, carga) -> str:
+        if carga and carga.sala:
+            return carga.sala
+        asig_l = (carga.asignatura or "").lower() if carga else ""
+        if "educación física" in asig_l or "educacion fisica" in asig_l:
+            return "Gimnasio Techado / Cancha"
+        if "música" in asig_l or "musica" in asig_l:
+            return "Sala de Música y Sonido"
+        if "artes visuales" in asig_l or "taller de artes" in asig_l:
+            return "Taller de Artes"
+        if "tecnología" in asig_l or "tecnologia" in asig_l:
+            return "Laboratorio de Informática / Enlaces"
+        if "ciencias" in asig_l or "biología" in asig_l or "química" in asig_l or "física" in asig_l:
+            if carga and carga.curso and carga.curso.nivel == "Media":
+                return "Laboratorio de Ciencias"
+        if carga and carga.curso:
+            return carga.curso.sala or f"Sala {carga.curso.nombre}"
+        return "Sala de Clases"
+
+    def _resolver_espacio_electivo(self, it) -> str:
+        if it and it.sala:
+            return it.sala
+        asig_l = (it.asignatura or "").lower() if it else ""
+        if "biolog" in asig_l or "cienc" in asig_l or "quim" in asig_l or "fisic" in asig_l:
+            return "Laboratorio de Ciencias"
+        if "comput" in asig_l or "tecnol" in asig_l or "program" in asig_l:
+            return "Laboratorio de Informática / Enlaces"
+        if "art" in asig_l or "visual" in asig_l:
+            return "Taller de Artes"
+        if "music" in asig_l or "sonido" in asig_l:
+            return "Sala de Música y Sonido"
+        if "ejercicio" in asig_l or "deport" in asig_l or "fisic" in asig_l:
+            return "Gimnasio Techado / Cancha"
+        if "argument" in asig_l or "literatura" in asig_l:
+            return "Sala Humanista 3°M"
+        if "historia" in asig_l or "filosof" in asig_l:
+            return "Sala Humanista 4°M"
+        return "Sala Multiuso"
+
     def diagnosticar_conflictos(self) -> Dict[str, Any]:
         """
         Analiza todas las cargas, cursos, bandas electivas, grupos colaborativos y docentes
@@ -204,6 +244,26 @@ class TimetableSolverService:
 
         errores_criticos: List[str] = []
         advertencias: List[str] = []
+        problemas: List[Dict[str, Any]] = []
+
+        def agregar_problema(
+            severidad: str,
+            categoria: str,
+            titulo: str,
+            detalle: str,
+            solucion: str,
+            seccion_destino: str,
+            entidad_id: int = None,
+        ):
+            problemas.append({
+                "severidad": severidad,
+                "categoria": categoria,
+                "titulo": titulo,
+                "detalle": detalle,
+                "solucion": solucion,
+                "seccion_destino": seccion_destino,
+                "entidad_id": entidad_id,
+            })
 
         # 1. Revisar capacidad máxima de bloques semanales de cada curso según su hora de salida
         for curso in cursos:
@@ -220,27 +280,107 @@ class TimetableSolverService:
                     f"{c.asignatura} ({c.bloques_totales} blq)"
                     for c in sorted(cargas_curso, key=lambda x: -(x.bloques_totales or 0))[:4]
                 )
-                errores_criticos.append(
+                msg = (
                     f"• Curso {curso.nombre}: Tiene {total_curso} bloques asignados ({blq_reg} regulares"
                     + (f" + {blq_bnd} electivos" if blq_bnd else "")
                     + f"), pero su horario semanal permitido hasta su salida solo tiene {cap_semanal} bloques máximos. "
                     f"-> Solución: Debes restar {exceso} bloque(s) en {curso.nombre} (ej. en {detalle_asig})."
+                )
+                errores_criticos.append(msg)
+                agregar_problema(
+                    "ERROR",
+                    "CURSO",
+                    f"{curso.nombre} excede su jornada ({total_curso}/{cap_semanal} blq)",
+                    f"Tiene {blq_reg} bloques regulares" + (f" + {blq_bnd} electivos" if blq_bnd else "") + f", superando el máximo de {cap_semanal} bloques semanales.",
+                    f"Resta {exceso} bloque(s) en {curso.nombre} (por ejemplo en {detalle_asig}).",
+                    "cargas",
+                    curso.id,
                 )
             elif total_curso < cap_semanal and curso.nivel in ("Basica", "Media"):
                 faltan = cap_semanal - total_curso
                 advertencias.append(
                     f"• Curso {curso.nombre}: Tiene {total_curso} de {cap_semanal} bloques semanales (quedarán {faltan} bloques libres antes de su hora de salida)."
                 )
+                agregar_problema(
+                    "ADVERTENCIA",
+                    "CURSO",
+                    f"{curso.nombre} tiene {faltan} bloque(s) sin asignar ({total_curso}/{cap_semanal})",
+                    f"Faltan {faltan} bloques para completar su jornada semanal hasta la salida.",
+                    "Puedes agregar cargas o usar el completado automático JEC al generar.",
+                    "cargas",
+                    curso.id,
+                )
 
-            # Revisar asignaturas individuales que superen 10 bloques semanales (máx 2 bloques/día × 5 días = 10)
+            # Revisar asignaturas individuales que superen 10 bloques semanales y consistencia PIE
             for c in cargas_curso:
                 if (c.bloques_totales or 0) > 10:
                     errores_criticos.append(
                         f"• Asignatura '{c.asignatura}' en {curso.nombre}: Tiene {c.bloques_totales} bloques semanales, pero el máximo pedagógico permitido es 10 bloques (2 por día). -> Solución: Reduce a 8 o 10 bloques."
                     )
+                    agregar_problema(
+                        "ERROR",
+                        "CURSO",
+                        f"'{c.asignatura}' en {curso.nombre} supera 10 bloques/semana",
+                        f"Tiene {c.bloques_totales} bloques semanales; el máximo pedagógico permitido es 10 (2 por día).",
+                        "Reduce la carga a 8 o 10 bloques semanales.",
+                        "cargas",
+                        c.id,
+                    )
+                if (c.bloques_co_docencia or 0) > (c.bloques_totales or 0):
+                    errores_criticos.append(
+                        f"• Carga PIE '{c.asignatura}' en {curso.nombre}: Tiene {c.bloques_co_docencia} bloques de co-docencia, mayor que sus {c.bloques_totales} bloques totales. -> Solución: Ajusta los bloques de co-docencia."
+                    )
+                    agregar_problema(
+                        "ERROR",
+                        "PIE",
+                        f"Co-docencia mayor al total en {curso.nombre} ({c.asignatura})",
+                        f"Se piden {c.bloques_co_docencia} bloques de co-docencia pero la asignatura solo tiene {c.bloques_totales} bloques.",
+                        "Reduce los bloques de co-docencia para que no superen el total.",
+                        "cargas",
+                        c.id,
+                    )
+                elif (c.bloques_co_docencia or 0) > 0 and not c.profesor_pie_id:
+                    advertencias.append(
+                        f"• Carga '{c.asignatura}' en {curso.nombre}: Indica {c.bloques_co_docencia} blq de co-docencia PIE pero no tiene educadora PIE asignada."
+                    )
+                    agregar_problema(
+                        "ADVERTENCIA",
+                        "PIE",
+                        f"Falta educadora PIE en {curso.nombre} ({c.asignatura})",
+                        f"Tiene {c.bloques_co_docencia} bloques de co-docencia configurados sin docente PIE asignado.",
+                        "Asigna una educadora PIE o deja co-docencia en 0.",
+                        "cargas",
+                        c.id,
+                    )
 
-        # 2. Revisar Bandas Electivas (profesor repetido en la misma banda)
+        # 2. Revisar Bandas Electivas (profesor repetido, cursos o electivos vacíos)
         for bnd in bandas_electivas:
+            if not bnd.cursos:
+                errores_criticos.append(
+                    f"• Banda '{bnd.nombre}': No tiene cursos asociados. -> Solución: Asigna al menos un curso (ej. 3° y 4° Medio)."
+                )
+                agregar_problema(
+                    "ERROR",
+                    "ELECTIVO",
+                    f"Banda '{bnd.nombre}' sin cursos asignados",
+                    "Esta banda electiva no está vinculada a ningún curso.",
+                    "Asigna los cursos participantes o elimina la banda.",
+                    "electivos",
+                    bnd.id,
+                )
+            if not bnd.items:
+                errores_criticos.append(
+                    f"• Banda '{bnd.nombre}': No tiene electivos/docentes configurados. -> Solución: Agrega los ramos electivos a esta banda."
+                )
+                agregar_problema(
+                    "ERROR",
+                    "ELECTIVO",
+                    f"Banda '{bnd.nombre}' sin ramos electivos",
+                    "No se han agregado electivos simultáneos dentro de esta banda.",
+                    "Agrega al menos un electivo con docente o elimina la banda.",
+                    "electivos",
+                    bnd.id,
+                )
             vistos = {}
             for it in bnd.items:
                 if it.profesor_id in vistos:
@@ -248,9 +388,22 @@ class TimetableSolverService:
                     errores_criticos.append(
                         f"• Banda '{bnd.nombre}': El docente {nom_p} está asignado a dos electivos simultáneos ('{vistos[it.profesor_id]}' y '{it.asignatura}'). -> Solución: Cambia el profesor de uno de los dos electivos."
                     )
+                    agregar_problema(
+                        "ERROR",
+                        "ELECTIVO",
+                        f"Docente repetido en '{bnd.nombre}'",
+                        f"{nom_p} aparece simultáneamente en '{vistos[it.profesor_id]}' y '{it.asignatura}'.",
+                        "Cambia el docente de uno de los dos electivos.",
+                        "electivos",
+                        bnd.id,
+                    )
                 vistos[it.profesor_id] = it.asignatura
 
         # 3. Revisar sobrecarga de bloques de aula por Profesor dentro de la ventana de sus cursos
+        profs_dict_diag = {p.id: p for p in profesores}
+        cursos_dict_diag = {k.id: k for k in cursos}
+        cargas_dict_diag = {c.id: c for c in cargas}
+
         for p in profesores:
             cargas_titular = [c for c in cargas if c.profesor_regular_id == p.id]
             cargas_pie_prof = [c for c in cargas if c.profesor_pie_id == p.id]
@@ -304,6 +457,32 @@ class TimetableSolverService:
                 errores_criticos.append(
                     f"• Docente {p.nombre}: Tiene {blq_solo_clases} bloques de clases asignados, pero los cursos donde enseña (descontando sus bloques bloqueados) solo disponen de {len(slots_validos_aula)} bloques en la semana. -> Solución: Reduce {exceso} bloque(s) de sus cargas o quita restricciones de horario."
                 )
+                agregar_problema(
+                    "ERROR",
+                    "DOCENTE",
+                    f"{p.nombre}: falta disponibilidad ({blq_solo_clases}/{len(slots_validos_aula)} blq)",
+                    f"Tiene {blq_solo_clases} bloques de clases asignados pero solo {len(slots_validos_aula)} bloques disponibles tras descontar su jornada y bloqueos.",
+                    f"Libera al menos {exceso} bloque(s) en su disponibilidad o reduce {exceso} bloque(s) de sus cargas.",
+                    "docentes",
+                    p.id,
+                )
+
+            # Advertencia si supera horas de contrato (en minutos cronológicos: 45 min/bloque)
+            contrato_min = (p.horas_contrato or 0) * 60
+            aula_min = blq_solo_clases * 45
+            if contrato_min > 0 and aula_min > contrato_min:
+                advertencias.append(
+                    f"• Docente {p.nombre}: Sus {blq_solo_clases} bloques lectivos ({round(aula_min / 60, 1)}h) superan su contrato de {p.horas_contrato}h."
+                )
+                agregar_problema(
+                    "ADVERTENCIA",
+                    "DOCENTE",
+                    f"{p.nombre} supera horas de contrato ({round(aula_min / 60, 1)}h / {p.horas_contrato}h)",
+                    f"Sus clases presenciales ({blq_solo_clases} bloques) exceden sus {p.horas_contrato} horas contratadas.",
+                    "Revisa su contrato en Docentes o redistribuye alguna carga.",
+                    "docentes",
+                    p.id,
+                )
 
             # Caso especial: Docente con 4 asignaturas de 8 bloques (32 blq) + otras cargas en Básica (38 slots, máx 2 blq/día por asignatura)
             cargas_8_blq = [c for c in cargas_titular if (c.bloques_totales or 0) >= 8]
@@ -312,11 +491,128 @@ class TimetableSolverService:
                 errores_criticos.append(
                     f"• Docente {p.nombre}: Tiene {len(cargas_8_blq)} cursos con 8 bloques cada uno ({nombres_c}) más otras asignaturas ({blq_solo_clases} bloques en total dentro de una jornada de 38 bloques de Básica). Con la regla de máximo 2 bloques diarios por asignatura, satura los bloques de Lunes a Viernes. -> Solución: Baja de 8 a 7 bloques en esos cursos."
                 )
+                agregar_problema(
+                    "ERROR",
+                    "DOCENTE",
+                    f"Saturación semanal en {p.nombre}",
+                    f"Acumula {len(cargas_8_blq)} cursos de 8+ bloques ({blq_solo_clases} blq en {len(slots_validos_aula)} slots).",
+                    "Reduce de 8 a 7 bloques en algunos de esos cursos o reparte una carga.",
+                    "cargas",
+                    p.id,
+                )
+
+        # 4. Revisar bloques fijados con candado (bloque_fijo=True) para evitar topes imposibles
+        bloques_fijos = (
+            self.db.query(HorarioGenerado)
+            .filter(HorarioGenerado.bloque_fijo == True)
+            .all()
+        )
+        fijos_por_curso_slot: Dict[Tuple[int, str, str], HorarioGenerado] = {}
+        fijos_por_prof_slot: Dict[Tuple[int, str, str], HorarioGenerado] = {}
+        fijos_conteo_reg: Dict[int, int] = defaultdict(int)
+        fijos_conteo_co: Dict[int, int] = defaultdict(int)
+        fijos_banda_slots: Dict[int, set] = defaultdict(set)
+
+        for bf in bloques_fijos:
+            if bf.tipo_actividad == "CLASE_REGULAR" and bf.carga_academica_id:
+                fijos_conteo_reg[bf.carga_academica_id] += 1
+            elif bf.tipo_actividad == "CO_DOCENCIA" and bf.carga_academica_id:
+                fijos_conteo_co[bf.carga_academica_id] += 1
+            elif bf.tipo_actividad == "ELECTIVO" and bf.banda_electiva_id:
+                fijos_banda_slots[bf.banda_electiva_id].add((bf.dia, bf.bloque))
+
+            if bf.curso_id and bf.tipo_actividad in ("CLASE_REGULAR", "CO_DOCENCIA"):
+                k_cur = (bf.curso_id, bf.dia, bf.bloque)
+                if k_cur in fijos_por_curso_slot:
+                    c_nom = cursos_dict_diag[bf.curso_id].nombre if bf.curso_id in cursos_dict_diag else f"Curso {bf.curso_id}"
+                    errores_criticos.append(
+                        f"• Bloques con candado en choque ({c_nom}): Hay dos clases fijadas en {bf.dia} {bf.bloque}. -> Solución: Quita el candado a una de ellas."
+                    )
+                    agregar_problema(
+                        "ERROR",
+                        "BLOQUE_FIJO",
+                        f"Dos clases fijadas en {c_nom} ({bf.dia} {bf.bloque.split('(')[0].strip()})",
+                        f"'{fijos_por_curso_slot[k_cur].titulo}' y '{bf.titulo}' tienen candado en el mismo horario.",
+                        "Quita el candado a uno de los dos bloques en la grilla.",
+                        "horarios",
+                        bf.id,
+                    )
+                else:
+                    fijos_por_curso_slot[k_cur] = bf
+
+            for pid_check in [bf.profesor_id, bf.profesor_pie_id]:
+                if not pid_check:
+                    continue
+                k_prof = (pid_check, bf.dia, bf.bloque)
+                if k_prof in fijos_por_prof_slot and fijos_por_prof_slot[k_prof].id != bf.id:
+                    # Dos electivos de la misma banda con distintos profesores no chocan; mismo profesor sí
+                    p_nom = profs_dict_diag[pid_check].nombre if pid_check in profs_dict_diag else f"Docente {pid_check}"
+                    errores_criticos.append(
+                        f"• Bloques con candado en choque ({p_nom}): Tiene dos actividades fijadas en {bf.dia} {bf.bloque}. -> Solución: Quita el candado a una de ellas."
+                    )
+                    agregar_problema(
+                        "ERROR",
+                        "BLOQUE_FIJO",
+                        f"Choque de candados para {p_nom}",
+                        f"Tiene '{fijos_por_prof_slot[k_prof].titulo}' y '{bf.titulo}' fijados en {bf.dia} {bf.bloque.split('(')[0].strip()}.",
+                        "Destraba uno de los bloques con candado en la grilla.",
+                        "horarios",
+                        bf.id,
+                    )
+                else:
+                    fijos_por_prof_slot[k_prof] = bf
+
+                # Verificar si el bloque fijado cae en bloques_no_disponibles del docente
+                prof_obj = profs_dict_diag.get(pid_check)
+                if prof_obj and getattr(prof_obj, "bloques_no_disponibles", None):
+                    for item in prof_obj.bloques_no_disponibles.split(","):
+                        if "|" in item:
+                            d_exc, b_exc = item.split("|", 1)
+                            d_exc, b_exc = d_exc.strip(), b_exc.strip()
+                            if bf.dia == d_exc and (
+                                bf.bloque.startswith(b_exc + " ")
+                                or bf.bloque.startswith(b_exc + "(")
+                                or bf.bloque.split("(")[0].strip() == b_exc
+                            ):
+                                errores_criticos.append(
+                                    f"• Bloque fijado en horario bloqueado ({prof_obj.nombre}): '{bf.titulo}' tiene candado en {bf.dia} {b_exc}, pero el docente marcó ese bloque como no disponible. -> Solución: Quita el candado o habilita su disponibilidad."
+                                )
+                                agregar_problema(
+                                    "ERROR",
+                                    "BLOQUE_FIJO",
+                                    f"Candado choca con bloqueo de {prof_obj.nombre}",
+                                    f"'{bf.titulo}' está fijado en {bf.dia} {b_exc}, horario marcado como no disponible.",
+                                    "Quita el candado en la grilla o libera ese bloque en Docentes.",
+                                    "horarios",
+                                    bf.id,
+                                )
+
+        for c_id, cnt in fijos_conteo_reg.items():
+            c_obj = cargas_dict_diag.get(c_id)
+            if c_obj:
+                solos = (c_obj.bloques_totales or c_obj.bloques_requeridos or 4) - min(c_obj.bloques_co_docencia or 0, c_obj.bloques_totales or 4)
+                if cnt > solos:
+                    errores_criticos.append(
+                        f"• Bloques fijados exceden la carga '{c_obj.asignatura}': Hay {cnt} bloques regulares con candado pero la carga solo tiene {solos}. -> Solución: Quita el candado sobrante."
+                    )
+                    agregar_problema(
+                        "ERROR",
+                        "BLOQUE_FIJO",
+                        f"Exceso de bloques con candado en {c_obj.asignatura}",
+                        f"Hay {cnt} bloques fijados, pero la carga requiere solo {solos}.",
+                        "Quita el candado a los bloques sobrantes o presiona 'Desfijar todos'.",
+                        "horarios",
+                        c_id,
+                    )
 
         return {
             "factible_preliminar": len(errores_criticos) == 0,
+            "total_errores": len(errores_criticos),
+            "total_advertencias": len(advertencias),
+            "bloques_fijos_count": len(bloques_fijos),
             "errores_criticos": errores_criticos,
             "advertencias": advertencias,
+            "problemas": problemas,
         }
 
     def auto_ajustar_conflictos(self) -> List[str]:
@@ -439,10 +735,12 @@ class TimetableSolverService:
                 "ventanas_cerradas": 0,
             }
 
-        # Actividades no lectivas de este profesor que pueden reubicarse
+        # Actividades no lectivas de este profesor que pueden reubicarse (respetando bloques con candado)
         movibles = [
             h for h in horarios_prof
-            if h.profesor_id == profesor_id and h.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS")
+            if h.profesor_id == profesor_id
+            and h.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS")
+            and not getattr(h, "bloque_fijo", False)
         ]
 
         bloques_excluidos = set()
@@ -591,10 +889,12 @@ class TimetableSolverService:
             if tiene_aula or len(blqs_dia) > 3:
                 continue
 
-            # Todos los bloques de este día son reubicables (horas no lectivas)
+            # Todos los bloques de este día son reubicables (horas no lectivas sin candado)
             reubicables = [
                 b for b in blqs_dia
-                if b.profesor_id == profesor_id and b.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS")
+                if b.profesor_id == profesor_id
+                and b.tipo_actividad in ("LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS")
+                and not getattr(b, "bloque_fijo", False)
             ]
             if len(reubicables) != len(blqs_dia):
                 continue
@@ -971,6 +1271,32 @@ class TimetableSolverService:
                 for b in self.bloques_diurnos:
                     Z_banda[(bnd.id, d, b)] = model.NewBoolVar(f"z_banda{bnd.id}_{d}_{b}")
 
+        # --- C. Respetar Bloques Fijados con Candado (bloque_fijo=True) ---
+        bloques_fijos_previos = (
+            self.db.query(HorarioGenerado)
+            .filter(HorarioGenerado.bloque_fijo == True)
+            .all()
+        )
+        fijos_reg = set()
+        fijos_co = set()
+        fijos_banda = set()
+        for bf in bloques_fijos_previos:
+            if bf.tipo_actividad == "CLASE_REGULAR" and bf.carga_academica_id:
+                key = (bf.carga_academica_id, bf.dia, bf.bloque)
+                if key in X_reg:
+                    model.Add(X_reg[key] == 1)
+                    fijos_reg.add(key)
+            elif bf.tipo_actividad == "CO_DOCENCIA" and bf.carga_academica_id:
+                key = (bf.carga_academica_id, bf.dia, bf.bloque)
+                if key in X_co:
+                    model.Add(X_co[key] == 1)
+                    fijos_co.add(key)
+            elif bf.tipo_actividad == "ELECTIVO" and bf.banda_electiva_id:
+                key = (bf.banda_electiva_id, bf.dia, bf.bloque)
+                if key in Z_banda:
+                    model.Add(Z_banda[key] == 1)
+                    fijos_banda.add(key)
+
         # =====================================================================
         # RESTRICCIONES DE CANTIDADES DE BLOQUES (Hard Constraints)
         # =====================================================================
@@ -1266,6 +1592,55 @@ class TimetableSolverService:
         # =====================================================================
         recompensas = []
         penalizaciones = []
+
+        # 0. Control de Espacios / Salas Compartidas (Gimnasio, Laboratorios, Enlaces, Música, Artes, CRA)
+        # Penalización muy fuerte por cada solapamiento que exceda la capacidad simultánea de la sala
+        try:
+            salas_compartidas = (
+                self.db.query(SalaCompartida)
+                .filter(SalaCompartida.activa == True)
+                .all()
+            )
+        except Exception:
+            salas_compartidas = []
+
+        salas_cap_map = {
+            (s.nombre or "").strip().lower(): max(1, int(s.capacidad_simultanea or 1))
+            for s in salas_compartidas
+            if s.nombre
+        }
+        if salas_cap_map:
+            usos_sala_slot = defaultdict(list)
+            for c in cargas:
+                sala_c = self._resolver_espacio_clase(c).strip().lower()
+                if sala_c not in salas_cap_map:
+                    continue
+                for d in self.dias:
+                    for b in self.get_bloques_curso_dia(c.curso, d):
+                        vars_c = []
+                        if (c.id, d, b) in X_reg:
+                            vars_c.append(X_reg[(c.id, d, b)])
+                        if (c.id, d, b) in X_co:
+                            vars_c.append(X_co[(c.id, d, b)])
+                        if vars_c:
+                            usos_sala_slot[(sala_c, d, b)].extend(vars_c)
+
+            for bnd in bandas_electivas:
+                salas_banda = {self._resolver_espacio_electivo(it).strip().lower() for it in bnd.items}
+                for sala_e in salas_banda:
+                    if sala_e not in salas_cap_map:
+                        continue
+                    for d in self.dias:
+                        for b in self.bloques_diurnos:
+                            if (bnd.id, d, b) in Z_banda:
+                                usos_sala_slot[(sala_e, d, b)].append(Z_banda[(bnd.id, d, b)])
+
+            for (sala_key, d, b), vars_list in usos_sala_slot.items():
+                cap_s = salas_cap_map[sala_key]
+                if len(vars_list) > cap_s:
+                    exceso_sala = model.NewIntVar(0, len(vars_list) - cap_s, f"exc_sala_{abs(hash((sala_key, d, b))) % 1000000}")
+                    model.Add(exceso_sala >= sum(vars_list) - cap_s)
+                    penalizaciones.append(exceso_sala * 40000)
 
         # Identificar profesores con beneficio de entrada tardía o jornada de tarde/vespertina
         # Solo aplica si está explícitamente activado en beneficio_epja_ingreso_tardio o su jornada es TARDE/VESPERTINA
@@ -1631,44 +2006,8 @@ class TimetableSolverService:
         cursos_dict = {k.id: k for k in cursos}
 
         # Funciones auxiliares para resolver espacios físicos (salas / lugares)
-        def resolver_espacio_clase(carga):
-            if carga and carga.sala:
-                return carga.sala
-            asig_l = (carga.asignatura or "").lower() if carga else ""
-            if "educación física" in asig_l or "educacion fisica" in asig_l:
-                return "Gimnasio Techado / Cancha"
-            if "música" in asig_l or "musica" in asig_l:
-                return "Sala de Música y Sonido"
-            if "artes visuales" in asig_l or "taller de artes" in asig_l:
-                return "Taller de Artes"
-            if "tecnología" in asig_l or "tecnologia" in asig_l:
-                return "Laboratorio de Informática / Enlaces"
-            if "ciencias" in asig_l or "biología" in asig_l or "química" in asig_l or "física" in asig_l:
-                if carga and carga.curso and carga.curso.nivel == "Media":
-                    return "Laboratorio de Ciencias"
-            if carga and carga.curso:
-                return carga.curso.sala or f"Sala {carga.curso.nombre}"
-            return "Sala de Clases"
-
-        def resolver_espacio_electivo(it    ):
-            if it and it.sala:
-                return it.sala
-            asig_l = (it.asignatura or "").lower() if it else ""
-            if "biolog" in asig_l or "cienc" in asig_l or "quim" in asig_l or "fisic" in asig_l:
-                return "Laboratorio de Ciencias"
-            if "comput" in asig_l or "tecnol" in asig_l or "program" in asig_l:
-                return "Laboratorio de Informática / Enlaces"
-            if "art" in asig_l or "visual" in asig_l:
-                return "Taller de Artes"
-            if "music" in asig_l or "sonido" in asig_l:
-                return "Sala de Música y Sonido"
-            if "ejercicio" in asig_l or "deport" in asig_l or "fisic" in asig_l:
-                return "Gimnasio Techado / Cancha"
-            if "argument" in asig_l or "literatura" in asig_l:
-                return "Sala Humanista 3°M"
-            if "historia" in asig_l or "filosof" in asig_l:
-                return "Sala Humanista 4°M"
-            return "Sala Multiuso"
+        resolver_espacio_clase = self._resolver_espacio_clase
+        resolver_espacio_electivo = self._resolver_espacio_electivo
 
         # 1. Clases Regulares
         for (c_id, d, b), var in X_reg.items():
@@ -1683,6 +2022,7 @@ class TimetableSolverService:
                     tipo_actividad="CLASE_REGULAR",
                     titulo=carga.asignatura,
                     sala=resolver_espacio_clase(carga),
+                    bloque_fijo=((c_id, d, b) in fijos_reg),
                 )
                 nuevos_horarios.append(h)
 
@@ -1700,6 +2040,7 @@ class TimetableSolverService:
                     tipo_actividad="CO_DOCENCIA",
                     titulo=f"{carga.asignatura} (Co-Docencia PIE)",
                     sala=resolver_espacio_clase(carga),
+                    bloque_fijo=((c_id, d, b) in fijos_co),
                 )
                 nuevos_horarios.append(h)
 
@@ -1717,6 +2058,7 @@ class TimetableSolverService:
                         tipo_actividad="ELECTIVO",
                         titulo=f"Electivo: {it.asignatura}",
                         sala=resolver_espacio_electivo(it),
+                        bloque_fijo=((bnd_id, d, b) in fijos_banda),
                     )
                     nuevos_horarios.append(h)
 
@@ -2145,6 +2487,7 @@ class TimetableSolverService:
                 "tipo_actividad": h.tipo_actividad,
                 "titulo": h.titulo,
                 "sala": h.sala,
+                "bloque_fijo": bool(getattr(h, "bloque_fijo", False)),
                 "asignatura": carga.asignatura if carga else h.titulo,
                 "curso_id": curso.id if curso else None,
                 "curso_nombre": curso_nombre,
@@ -2166,7 +2509,10 @@ class TimetableSolverService:
 
         msg_extra = ""
         if cambios_jec:
-            msg_extra = f" Se completaron automáticamente {len(cambios_jec)} asignaciones JEC para llenar 100% de bloques hasta la salida."
+            msg_extra += f" Se completaron automáticamente {len(cambios_jec)} asignaciones JEC para llenar 100% de bloques hasta la salida."
+        total_fijos_respetados = len(fijos_reg) + len(fijos_co) + len(fijos_banda)
+        if total_fijos_respetados > 0:
+            msg_extra += f" Se respetaron {total_fijos_respetados} bloque(s) fijado(s) con candado."
 
         return {
             "status": status_str,

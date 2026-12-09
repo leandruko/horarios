@@ -23,6 +23,7 @@ import {
   ChevronUp,
   ChevronDown,
   AlertTriangle,
+  Database,
 } from 'lucide-react';
 import HorarioGrid from '../components/HorarioGrid';
 import DashboardGestion, { PasoFlujo, ResumenConfigSidebar } from '../components/DashboardGestion';
@@ -31,6 +32,7 @@ import AuditoriaVentanas from '../components/AuditoriaVentanas';
 import AuditoriaNormativa from '../components/AuditoriaNormativa';
 import { CentroRecomendaciones } from '../components/CentroRecomendaciones';
 import ModalActualizacion from '../components/ModalActualizacion';
+import ModalRespaldoYDatos from '../components/ModalRespaldoYDatos';
 import ConfirmModal from '../components/ConfirmModal';
 import { GenerarHorarioResponse } from '../types/horario';
 
@@ -186,6 +188,7 @@ export default function Home() {
   const [sidebarColapsado, setSidebarColapsado] = useState<boolean>(false);
   const [sidebarMovilAbierto, setSidebarMovilAbierto] = useState<boolean>(false);
   const [mostrarActualizacion, setMostrarActualizacion] = useState<boolean>(false);
+  const [mostrarRespaldoDatos, setMostrarRespaldoDatos] = useState<boolean>(false);
   const [hayUpdateDisponible, setHayUpdateDisponible] = useState<boolean>(false);
   const [mostrarUtilidades, setMostrarUtilidades] = useState<boolean>(false);
   const [confirmDemoAbierto, setConfirmDemoAbierto] = useState<boolean>(false);
@@ -693,6 +696,21 @@ export default function Home() {
             <div className="absolute bottom-full left-0 mb-2 w-64 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-50">
               <button
                 type="button"
+                onClick={() => {
+                  setMostrarUtilidades(false);
+                  setMostrarRespaldoDatos(true);
+                }}
+                className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
+              >
+                <Database className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold text-indigo-900 block">Respaldo BD e Importar Excel</span>
+                  <span className="text-[11px] text-slate-500">Descarga/restaura horarios.db o sube plantilla Excel.</span>
+                </div>
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              <button
+                type="button"
                 onClick={handleCompletarJecGlobal}
                 disabled={loading}
                 className="w-full text-left px-3.5 py-2.5 hover:bg-emerald-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer disabled:opacity-50"
@@ -874,6 +892,20 @@ export default function Home() {
               apiBaseUrl={API_BASE}
               onVerAuditoriaVentanas={() => navegarA('ventanas')}
               onVerRecomendaciones={() => navegarA('recomendaciones')}
+              onNavegarSeccion={(sec) => {
+                const mapa: Record<string, SeccionShell> = {
+                  cursos: 'cursos',
+                  materias: 'materias',
+                  docentes: 'profesores',
+                  profesores: 'profesores',
+                  cargas: 'cargas',
+                  electivos: 'especiales',
+                  especiales: 'especiales',
+                  horarios: 'grilla',
+                  grilla: 'grilla',
+                };
+                navegarA(mapa[sec] || 'grilla');
+              }}
               onRecargar={fetchHorarios}
             />
           ) : seccion === 'ventanas' ? (
@@ -905,6 +937,17 @@ export default function Home() {
         isOpen={mostrarActualizacion}
         onClose={() => setMostrarActualizacion(false)}
         apiBaseUrl={API_BASE}
+      />
+
+      {/* Modal de Respaldo / Restauración BD e Importación Masiva Excel */}
+      <ModalRespaldoYDatos
+        isOpen={mostrarRespaldoDatos}
+        onClose={() => setMostrarRespaldoDatos(false)}
+        apiBaseUrl={API_BASE}
+        onDatosActualizados={async () => {
+          await fetchHorarios();
+          window.location.reload();
+        }}
       />
 
       {/* Modal de Confirmación para Cargar Demo */}

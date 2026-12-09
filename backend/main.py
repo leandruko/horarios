@@ -17,8 +17,12 @@ import json
 from datetime import datetime
 import os
 import sys
+import base64
+import shutil
+import sqlite3
+import tempfile
 from fastapi import FastAPI, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session, joinedload
@@ -29,6 +33,8 @@ import schemas
 from services.solver import TimetableSolverService
 from services.compliance import ComplianceValidatorService, BLOQUES_DIURNOS_ORDENADOS
 from services.excel_exporter import ExcelExportService
+from services.pdf_exporter import HorarioPDFExporter
+from services import excel_importer
 from services.recommendations import RecommendationsService
 from services import updater as updater_service
 
@@ -1460,6 +1466,7 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
             "tipo_actividad": h.tipo_actividad or "CLASE_REGULAR",
             "titulo": h.titulo,
             "sala": h.sala,
+            "bloque_fijo": bool(getattr(h, "bloque_fijo", False)),
             "asignatura": carga.asignatura if carga else h.titulo,
             "curso_id": curso.id if curso else None,
             "curso_nombre": curso_nombre,
@@ -1751,6 +1758,78 @@ def mover_bloque_manual(
         "bloque": item.bloque,
         "posicion_anterior_dia": item.posicion_anterior_dia,
         "posicion_anterior_bloque": item.posicion_anterior_bloque,
+    }
+
+
+@app.get(
+    "/horarios/prechequeo",
+    tags=["Motor de Horarios"],
+    summary="Pre-chequeo inteligente de factibilidad antes de generar el horario",
+)
+def prechequeo_horario(db: Session = Depends(get_db)):
+    solver_service = TimetableSolverService(db=db)
+    return solver_service.diagnosticar_conflictos()
+
+
+@app.patch(
+    "/horarios/{horario_id}/fijar",
+    tags=["Motor de Horarios"],
+    summary="Fijar o desfijar con candado un bloque del horario para que el solver lo respete al regenerar",
+)
+def fijar_bloque_horario(
+    horario_id: int,
+    req: schemas.FijarBloqueRequest,
+    db: Session = Depends(get_db),
+):
+    item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == horario_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Bloque de horario no encontrado.")
+
+    nuevo_estado = bool(req.bloque_fijo)
+    afectados = [item]
+
+    # Si es una banda electiva simultánea, fijar/desfijar todos los electivos de esa banda en ese mismo bloque
+    if item.tipo_actividad == "ELECTIVO" and item.banda_electiva_id:
+        afectados = (
+            db.query(models.HorarioGenerado)
+            .filter(
+                models.HorarioGenerado.banda_electiva_id == item.banda_electiva_id,
+                models.HorarioGenerado.dia == item.dia,
+                models.HorarioGenerado.bloque == item.bloque,
+            )
+            .all()
+        )
+
+    for reg in afectados:
+        reg.bloque_fijo = nuevo_estado
+    db.commit()
+
+    accion = "fijado con candado" if nuevo_estado else "desfijado"
+    return {
+        "status": "SUCCESS",
+        "id": item.id,
+        "bloque_fijo": nuevo_estado,
+        "afectados": len(afectados),
+        "message": f"Bloque '{item.titulo}' {accion} correctamente.",
+    }
+
+
+@app.post(
+    "/horarios/desfijar-todos",
+    tags=["Motor de Horarios"],
+    summary="Quita el candado a todos los bloques fijados del horario actual",
+)
+def desfijar_todos_los_bloques(db: Session = Depends(get_db)):
+    cantidad = (
+        db.query(models.HorarioGenerado)
+        .filter(models.HorarioGenerado.bloque_fijo == True)
+        .update({"bloque_fijo": False})
+    )
+    db.commit()
+    return {
+        "status": "SUCCESS",
+        "desfijados": cantidad,
+        "message": f"Se quitó el candado a {cantidad} bloque(s)." if cantidad else "No había bloques fijados con candado.",
     }
 
 
@@ -2098,6 +2177,8 @@ def guardar_perfil_horario(perfil_in: schemas.PerfilHorarioCreate, db: Session =
             "posicion_anterior_bloque": getattr(h, "posicion_anterior_bloque", None),
             "tipo_actividad": h.tipo_actividad,
             "titulo": h.titulo,
+            "sala": h.sala,
+            "bloque_fijo": bool(getattr(h, "bloque_fijo", False)),
         })
 
     from services.solver import BLOQUES_DIURNOS
@@ -2164,6 +2245,8 @@ def activar_perfil_horario(perfil_id: int, db: Session = Depends(get_db)):
             bloque=it["bloque"],
             tipo_actividad=it.get("tipo_actividad", "CLASE_REGULAR"),
             titulo=it["titulo"],
+            sala=it.get("sala"),
+            bloque_fijo=bool(it.get("bloque_fijo", False)),
         ))
 
     db.query(models.PerfilHorario).update({"es_activo": False})
@@ -2193,6 +2276,340 @@ def eliminar_perfil_horario(perfil_id: int, db: Session = Depends(get_db)):
     db.delete(perfil)
     db.commit()
     return {"status": "SUCCESS", "message": f"Perfil '{perfil.nombre}' eliminado correctamente."}
+
+
+# =============================================================================
+# FASE 2: COMPARADOR DE VERSIONES, DOCENTES LIBRES Y SALAS COMPARTIDAS
+# =============================================================================
+@app.get(
+    "/perfiles-horario/comparar",
+    tags=["Perfiles de Horario"],
+    summary="Compara dos versiones de horario (o una versión vs el horario actual si perfil_b_id=0)",
+)
+def comparar_perfiles_horario(
+    perfil_a_id: int,
+    perfil_b_id: int = 0,
+    db: Session = Depends(get_db),
+):
+    perfil_a = db.query(models.PerfilHorario).filter(models.PerfilHorario.id == perfil_a_id).first()
+    if not perfil_a:
+        raise HTTPException(status_code=404, detail="Perfil A no encontrado.")
+
+    profs_map = {p.id: p.nombre for p in db.query(models.Profesor).all()}
+    cursos_map = {c.id: c.nombre for c in db.query(models.Curso).all()}
+
+    items_a_raw = json.loads(perfil_a.datos_json or "[]")
+    meta_a = {
+        "id": perfil_a.id,
+        "nombre": perfil_a.nombre,
+        "total_bloques": perfil_a.total_bloques,
+        "total_ventanas": perfil_a.total_ventanas,
+        "score_confort": perfil_a.score_confort,
+        "score_normativa": perfil_a.score_normativa,
+    }
+
+    if perfil_b_id == 0:
+        horarios_act = db.query(models.HorarioGenerado).all()
+        items_b_raw = [
+            {
+                "carga_academica_id": h.carga_academica_id,
+                "profesor_id": h.profesor_id,
+                "profesor_pie_id": h.profesor_pie_id,
+                "curso_id": h.curso_id,
+                "banda_electiva_id": h.banda_electiva_id,
+                "grupo_colaborativo_id": h.grupo_colaborativo_id,
+                "dia": h.dia,
+                "bloque": h.bloque,
+                "tipo_actividad": h.tipo_actividad,
+                "titulo": h.titulo,
+                "sala": h.sala,
+            }
+            for h in horarios_act
+        ]
+        meta_b = {
+            "id": 0,
+            "nombre": "Horario Actual (En pantalla)",
+            "total_bloques": len(items_b_raw),
+            "total_ventanas": None,
+            "score_confort": None,
+            "score_normativa": None,
+        }
+    else:
+        perfil_b = db.query(models.PerfilHorario).filter(models.PerfilHorario.id == perfil_b_id).first()
+        if not perfil_b:
+            raise HTTPException(status_code=404, detail="Perfil B no encontrado.")
+        items_b_raw = json.loads(perfil_b.datos_json or "[]")
+        meta_b = {
+            "id": perfil_b.id,
+            "nombre": perfil_b.nombre,
+            "total_bloques": perfil_b.total_bloques,
+            "total_ventanas": perfil_b.total_ventanas,
+            "score_confort": perfil_b.score_confort,
+            "score_normativa": perfil_b.score_normativa,
+        }
+
+    def construir_mapa_clases(raw_list):
+        mapa = {}
+        for it in raw_list:
+            tipo = it.get("tipo_actividad") or "CLASE_REGULAR"
+            if tipo in ("CONSEJO_PROFESORES", "CONSEJO_PARVULARIA"):
+                continue
+            dia = it.get("dia") or ""
+            bloque = it.get("bloque") or ""
+            curso_id = it.get("curso_id")
+            prof_id = it.get("profesor_id")
+            if curso_id:
+                clave = f"C:{curso_id}|{dia}|{bloque}"
+                entidad = cursos_map.get(curso_id, f"Curso {curso_id}")
+                ambito = "CURSO"
+            elif it.get("banda_electiva_id"):
+                clave = f"E:{it.get('banda_electiva_id')}:{prof_id}|{dia}|{bloque}"
+                entidad = "3° y 4° Medio (Electivos)"
+                ambito = "ELECTIVO"
+            else:
+                clave = f"P:{prof_id}:{tipo}|{dia}|{bloque}"
+                entidad = profs_map.get(prof_id, f"Docente {prof_id}")
+                ambito = "DOCENTE"
+
+            desc_prof = profs_map.get(prof_id, "Sin docente")
+            if it.get("profesor_pie_id"):
+                desc_prof += f" + PIE {profs_map.get(it.get('profesor_pie_id'), '')}"
+
+            mapa[clave] = {
+                "ambito": ambito,
+                "entidad": entidad,
+                "dia": dia,
+                "bloque": bloque,
+                "titulo": it.get("titulo") or "",
+                "tipo_actividad": tipo,
+                "profesor": desc_prof,
+                "sala": it.get("sala") or "",
+            }
+        return mapa
+
+    mapa_a = construir_mapa_clases(items_a_raw)
+    mapa_b = construir_mapa_clases(items_b_raw)
+
+    todas_claves = set(mapa_a.keys()) | set(mapa_b.keys())
+    diferencias = []
+    agregados = 0
+    eliminados = 0
+    modificados = 0
+
+    for k in todas_claves:
+        a = mapa_a.get(k)
+        b = mapa_b.get(k)
+        if a and not b:
+            eliminados += 1
+            diferencias.append({
+                "tipo_cambio": "ELIMINADO",
+                "ambito": a["ambito"],
+                "entidad": a["entidad"],
+                "dia": a["dia"],
+                "bloque": a["bloque"],
+                "antes": f"{a['titulo']} ({a['profesor']})",
+                "despues": "— Libre —",
+            })
+        elif b and not a:
+            agregados += 1
+            diferencias.append({
+                "tipo_cambio": "AGREGADO",
+                "ambito": b["ambito"],
+                "entidad": b["entidad"],
+                "dia": b["dia"],
+                "bloque": b["bloque"],
+                "antes": "— Libre —",
+                "despues": f"{b['titulo']} ({b['profesor']})",
+            })
+        elif a and b:
+            if (a["titulo"], a["profesor"], a["tipo_actividad"]) != (b["titulo"], b["profesor"], b["tipo_actividad"]):
+                modificados += 1
+                diferencias.append({
+                    "tipo_cambio": "MODIFICADO",
+                    "ambito": b["ambito"],
+                    "entidad": b["entidad"],
+                    "dia": b["dia"],
+                    "bloque": b["bloque"],
+                    "antes": f"{a['titulo']} ({a['profesor']})",
+                    "despues": f"{b['titulo']} ({b['profesor']})",
+                })
+
+    orden_dias = {"Lunes": 0, "Martes": 1, "Miércoles": 2, "Jueves": 3, "Viernes": 4}
+    diferencias.sort(key=lambda x: (x["ambito"] != "CURSO", x["entidad"], orden_dias.get(x["dia"], 9), x["bloque"]))
+
+    return {
+        "perfil_a": meta_a,
+        "perfil_b": meta_b,
+        "resumen": {
+            "total_cambios": len(diferencias),
+            "agregados": agregados,
+            "eliminados": eliminados,
+            "modificados": modificados,
+        },
+        "diferencias": diferencias[:400],
+    }
+
+
+@app.get(
+    "/profesores/disponibles",
+    tags=["Profesores"],
+    summary="Busca qué docentes están libres o en hora no lectiva en un día y bloque específico (para reemplazos rápidos)",
+)
+def buscar_profesores_disponibles(
+    dia: str,
+    bloque: str,
+    db: Session = Depends(get_db),
+):
+    profesores = db.query(models.Profesor).order_by(models.Profesor.nombre.asc()).all()
+    horarios_dia = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.dia == dia).all()
+    grupos_colab = (
+        db.query(models.GrupoColaborativo)
+        .options(joinedload(models.GrupoColaborativo.profesores))
+        .all()
+    )
+    grupos_map = {g.id: [p.id for p in g.profesores] for g in grupos_colab}
+    cursos_map = {c.id: c.nombre for c in db.query(models.Curso).all()}
+
+    bloque_corto = bloque.split("(")[0].strip()
+
+    # Mapear actividades por docente en este día y en este bloque exacto
+    actividades_en_bloque = {}
+    clases_ese_dia_count = {}
+
+    for h in horarios_dia:
+        profs_involucrados = []
+        if h.profesor_id:
+            profs_involucrados.append(h.profesor_id)
+        if h.profesor_pie_id and h.profesor_pie_id not in profs_involucrados:
+            profs_involucrados.append(h.profesor_pie_id)
+        if h.grupo_colaborativo_id and h.grupo_colaborativo_id in grupos_map:
+            for pid in grupos_map[h.grupo_colaborativo_id]:
+                if pid not in profs_involucrados:
+                    profs_involucrados.append(pid)
+
+        for pid in profs_involucrados:
+            clases_ese_dia_count[pid] = clases_ese_dia_count.get(pid, 0) + 1
+            if h.bloque == bloque or h.bloque.split("(")[0].strip() == bloque_corto:
+                actividades_en_bloque.setdefault(pid, []).append(h)
+
+    no_lectivas_reubicables = {"LEY_20903", "TRABAJO_PEDAGOGICO", "ATENCION_APODERADOS", "REUNION_COORDINACION", "DISPONIBILIDAD_REEMPLAZO"}
+
+    disponibles_en_colegio = []
+    disponibles_sin_clases_dia = []
+    en_no_lectiva = []
+    ocupados = []
+    no_disponibles = []
+
+    for p in profesores:
+        # Revisar bloques_no_disponibles explícitos
+        esta_bloqueado = False
+        if getattr(p, "bloques_no_disponibles", None):
+            for item in p.bloques_no_disponibles.split(","):
+                if "|" in item:
+                    d_exc, b_exc = item.split("|", 1)
+                    d_exc, b_exc = d_exc.strip(), b_exc.strip()
+                    if d_exc == dia and (
+                        bloque.startswith(b_exc + " ")
+                        or bloque.startswith(b_exc + "(")
+                        or bloque_corto == b_exc
+                    ):
+                        esta_bloqueado = True
+                        break
+
+        acts = actividades_en_bloque.get(p.id, [])
+        blq_dia = clases_ese_dia_count.get(p.id, 0)
+
+        ficha = {
+            "id": p.id,
+            "nombre": p.nombre,
+            "tipo": p.tipo,
+            "jornada_laboral": getattr(p, "jornada_laboral", "COMPLETA") or "COMPLETA",
+            "horas_contrato": p.horas_contrato,
+            "bloques_ese_dia": blq_dia,
+            "en_colegio_ese_dia": blq_dia > 0,
+            "actividad_actual": None,
+            "tipo_actividad": None,
+            "sala": None,
+        }
+
+        if acts:
+            act0 = acts[0]
+            curso_nom = cursos_map.get(act0.curso_id) if act0.curso_id else None
+            ficha["actividad_actual"] = f"{act0.titulo}" + (f" ({curso_nom})" if curso_nom else "")
+            ficha["tipo_actividad"] = act0.tipo_actividad
+            ficha["sala"] = act0.sala
+            if all(a.tipo_actividad in no_lectivas_reubicables for a in acts):
+                en_no_lectiva.append(ficha)
+            else:
+                ocupados.append(ficha)
+        elif esta_bloqueado:
+            ficha["actividad_actual"] = "Bloque marcado como no disponible en su ficha"
+            no_disponibles.append(ficha)
+        elif blq_dia > 0:
+            disponibles_en_colegio.append(ficha)
+        else:
+            disponibles_sin_clases_dia.append(ficha)
+
+    return {
+        "dia": dia,
+        "bloque": bloque,
+        "resumen": {
+            "disponibles_en_colegio": len(disponibles_en_colegio),
+            "disponibles_sin_clases_dia": len(disponibles_sin_clases_dia),
+            "en_no_lectiva": len(en_no_lectiva),
+            "ocupados": len(ocupados),
+            "no_disponibles": len(no_disponibles),
+        },
+        "disponibles_en_colegio": disponibles_en_colegio,
+        "disponibles_sin_clases_dia": disponibles_sin_clases_dia,
+        "en_no_lectiva": en_no_lectiva,
+        "ocupados": ocupados,
+        "no_disponibles": no_disponibles,
+    }
+
+
+@app.get("/salas", response_model=List[schemas.SalaCompartidaResponse], tags=["Salas Compartidas"])
+def listar_salas_compartidas(db: Session = Depends(get_db)):
+    return db.query(models.SalaCompartida).order_by(models.SalaCompartida.nombre.asc()).all()
+
+
+@app.post("/salas", response_model=schemas.SalaCompartidaResponse, status_code=201, tags=["Salas Compartidas"])
+def crear_sala_compartida(sala_in: schemas.SalaCompartidaCreate, db: Session = Depends(get_db)):
+    existente = db.query(models.SalaCompartida).filter(models.SalaCompartida.nombre == sala_in.nombre.strip()).first()
+    if existente:
+        raise HTTPException(status_code=400, detail=f"Ya existe una sala compartida llamada '{sala_in.nombre}'.")
+    nueva = models.SalaCompartida(
+        nombre=sala_in.nombre.strip(),
+        capacidad_simultanea=sala_in.capacidad_simultanea,
+        activa=sala_in.activa,
+    )
+    db.add(nueva)
+    db.commit()
+    db.refresh(nueva)
+    return nueva
+
+
+@app.put("/salas/{sala_id}", response_model=schemas.SalaCompartidaResponse, tags=["Salas Compartidas"])
+def actualizar_sala_compartida(sala_id: int, sala_in: schemas.SalaCompartidaCreate, db: Session = Depends(get_db)):
+    sala = db.query(models.SalaCompartida).filter(models.SalaCompartida.id == sala_id).first()
+    if not sala:
+        raise HTTPException(status_code=404, detail="Sala no encontrada.")
+    sala.nombre = sala_in.nombre.strip()
+    sala.capacidad_simultanea = sala_in.capacidad_simultanea
+    sala.activa = sala_in.activa
+    db.commit()
+    db.refresh(sala)
+    return sala
+
+
+@app.delete("/salas/{sala_id}", tags=["Salas Compartidas"])
+def eliminar_sala_compartida(sala_id: int, db: Session = Depends(get_db)):
+    sala = db.query(models.SalaCompartida).filter(models.SalaCompartida.id == sala_id).first()
+    if not sala:
+        raise HTTPException(status_code=404, detail="Sala no encontrada.")
+    db.delete(sala)
+    db.commit()
+    return {"status": "SUCCESS", "message": f"Sala '{sala.nombre}' eliminada."}
 
 
 # =============================================================================
@@ -2717,6 +3134,194 @@ def aplicar_actualizacion_sistema(payload: Optional[Dict[str, Any]] = None):
         return updater_service.aplicar_actualizacion(token=token)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+# =============================================================================
+# FASE 3: EXPORTACIÓN PDF, RESPALDO/RESTAURACIÓN BD E IMPORTACIÓN MASIVA EXCEL
+# =============================================================================
+@app.get(
+    "/exportar-pdf",
+    tags=["Exportación"],
+    summary="Genera un PDF A4 horizontal listo para imprimir (1 hoja por curso o por docente)",
+)
+def exportar_horario_pdf(
+    modo: str = "cursos",
+    entidad_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    if modo not in ("cursos", "docentes"):
+        raise HTTPException(status_code=400, detail="Parámetro 'modo' debe ser 'cursos' o 'docentes'.")
+    try:
+        exporter = HorarioPDFExporter(db=db)
+        pdf_bytes = exporter.generar_pdf_bytes(modo=modo, entidad_id=entidad_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"No se pudo generar el PDF: {exc}")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    sufijo = f"_{entidad_id}" if entidad_id is not None else "_todos"
+    filename = f"Horarios_ALafken_{modo}{sufijo}_{stamp}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        },
+    )
+
+
+@app.get(
+    "/sistema/descargar-bd",
+    tags=["Sistema"],
+    summary="Descarga una copia de seguridad inmediata de horarios.db",
+)
+def descargar_respaldo_bd():
+    rutas = updater_service.obtener_rutas_sistema()
+    db_path = rutas["db_path"]
+    if not os.path.exists(db_path):
+        raise HTTPException(status_code=404, detail="No se encontró el archivo horarios.db.")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    filename = f"horarios_alafken_respaldo_{stamp}.db"
+    return FileResponse(
+        path=db_path,
+        media_type="application/octet-stream",
+        filename=filename,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@app.post(
+    "/sistema/restaurar-bd",
+    tags=["Sistema"],
+    summary="Restaura horarios.db desde un respaldo validando integridad SQLite y creando copia previa automática",
+)
+def restaurar_respaldo_bd(payload: Dict[str, Any]):
+    contenido_b64 = (payload or {}).get("contenido_base64")
+    if not contenido_b64 or not isinstance(contenido_b64, str):
+        raise HTTPException(status_code=400, detail="Falta el contenido del archivo .db para restaurar.")
+
+    # Admitir data URLs (data:...;base64,XXXX) o base64 puro
+    if "," in contenido_b64:
+        contenido_b64 = contenido_b64.split(",", 1)[1]
+
+    try:
+        raw_bytes = base64.b64decode(contenido_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="El archivo recibido no tiene una codificación válida.")
+
+    if len(raw_bytes) < 100 or not raw_bytes.startswith(b"SQLite format 3\x00"):
+        raise HTTPException(
+            status_code=400,
+            detail="El archivo seleccionado no es una base de datos SQLite (.db) válida.",
+        )
+
+    rutas = updater_service.obtener_rutas_sistema()
+    db_path = rutas["db_path"]
+    backups_dir = rutas["backups_dir"]
+
+    tmp_dir = tempfile.mkdtemp(prefix="restore_db_")
+    tmp_db = os.path.join(tmp_dir, "candidato.db")
+    try:
+        with open(tmp_db, "wb") as f:
+            f.write(raw_bytes)
+
+        # Validar integridad y tablas mínimas del sistema
+        conn = sqlite3.connect(tmp_db)
+        try:
+            chk = conn.execute("PRAGMA integrity_check").fetchone()
+            if not chk or str(chk[0]).lower() != "ok":
+                raise HTTPException(status_code=400, detail="La base de datos seleccionada está dañada (falló integrity_check).")
+            tablas = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            requeridas = {"profesores", "cursos", "cargas_academicas", "horarios_generados"}
+            faltantes = requeridas - tablas
+            if faltantes:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"El archivo .db no corresponde al Sistema de Horarios (faltan tablas: {', '.join(sorted(faltantes))}).",
+                )
+            n_profs = conn.execute("SELECT COUNT(*) FROM profesores").fetchone()[0]
+            n_cursos = conn.execute("SELECT COUNT(*) FROM cursos").fetchone()[0]
+            n_horarios = conn.execute("SELECT COUNT(*) FROM horarios_generados").fetchone()[0]
+        finally:
+            conn.close()
+
+        # Respaldo de seguridad automático antes de reemplazar
+        respaldo_previo = None
+        if os.path.exists(db_path):
+            os.makedirs(backups_dir, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            respaldo_previo = f"horarios_antes_restaurar_{stamp}.db"
+            shutil.copy2(db_path, os.path.join(backups_dir, respaldo_previo))
+
+        # Cerrar conexiones activas y sustituir horarios.db
+        engine.dispose()
+        shutil.copy2(tmp_db, db_path)
+        Base.metadata.create_all(bind=engine)
+        ejecutar_migraciones()
+
+        return {
+            "status": "SUCCESS",
+            "message": f"Base de datos restaurada con éxito ({n_profs} docentes, {n_cursos} cursos, {n_horarios} bloques).",
+            "respaldo_previo": respaldo_previo,
+            "resumen": {
+                "profesores": n_profs,
+                "cursos": n_cursos,
+                "horarios": n_horarios,
+            },
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@app.get(
+    "/sistema/plantilla-excel",
+    tags=["Sistema"],
+    summary="Descarga la plantilla Excel oficial para importación masiva de Docentes y Cargas Horarias",
+)
+def descargar_plantilla_excel(
+    incluir_actuales: bool = False,
+    db: Session = Depends(get_db),
+):
+    contenido = excel_importer.generar_plantilla_excel(db=db, incluir_actuales=incluir_actuales)
+    sufijo = "con_datos_actuales" if incluir_actuales else "ejemplo"
+    filename = f"Plantilla_Importacion_Horarios_{sufijo}.xlsx"
+    return Response(
+        content=contenido,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post(
+    "/sistema/importar-excel",
+    tags=["Sistema"],
+    summary="Simula o importa masivamente Docentes y Cargas Horarias desde una plantilla Excel (.xlsx)",
+)
+def importar_masivo_excel(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    contenido_b64 = (payload or {}).get("contenido_base64")
+    solo_simular = bool((payload or {}).get("solo_simular", True))
+    if not contenido_b64 or not isinstance(contenido_b64, str):
+        raise HTTPException(status_code=400, detail="Falta el archivo Excel (.xlsx) para importar.")
+    if "," in contenido_b64:
+        contenido_b64 = contenido_b64.split(",", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(contenido_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Error al decodificar el archivo Excel.")
+
+    try:
+        return excel_importer.importar_desde_excel(
+            db=db,
+            contenido_bytes=raw_bytes,
+            solo_simular=solo_simular,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error al importar Excel: {exc}")
 
 
 # =============================================================================

@@ -92,6 +92,7 @@ if exist "%~dp0backend\horarios.db" (
     --hidden-import "sqlalchemy.sql.default_comparator" ^
     --hidden-import "sqlalchemy.dialects.sqlite" ^
     --hidden-import "openpyxl" ^
+    --hidden-import "fpdf" ^
     --hidden-import "main" ^
     --hidden-import "database" ^
     --hidden-import "models" ^
@@ -99,6 +100,8 @@ if exist "%~dp0backend\horarios.db" (
     --hidden-import "services.solver" ^
     --hidden-import "services.compliance" ^
     --hidden-import "services.excel_exporter" ^
+    --hidden-import "services.excel_importer" ^
+    --hidden-import "services.pdf_exporter" ^
     --hidden-import "services.recommendations" ^
     --hidden-import "services.updater" ^
     --exclude-module "torch" ^

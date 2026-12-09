@@ -2,8 +2,45 @@
 
 import React, { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
+import { GitCompare, Layers, Loader2, Search, ArrowRight } from 'lucide-react';
 import { PerfilHorario } from '../types/perfil';
 import ConfirmModal from './ConfirmModal';
+
+interface DiferenciaVersion {
+  tipo_cambio: 'AGREGADO' | 'ELIMINADO' | 'MODIFICADO';
+  ambito: string;
+  entidad: string;
+  dia: string;
+  bloque: string;
+  antes: string;
+  despues: string;
+}
+
+interface ResultadoComparacion {
+  perfil_a: {
+    id: number;
+    nombre: string;
+    total_bloques: number;
+    total_ventanas: number | null;
+    score_confort: number | null;
+    score_normativa: number | null;
+  };
+  perfil_b: {
+    id: number;
+    nombre: string;
+    total_bloques: number;
+    total_ventanas: number | null;
+    score_confort: number | null;
+    score_normativa: number | null;
+  };
+  resumen: {
+    total_cambios: number;
+    agregados: number;
+    eliminados: number;
+    modificados: number;
+  };
+  diferencias: DiferenciaVersion[];
+}
 
 interface ModalPerfilesHorarioProps {
   isOpen: boolean;
@@ -28,6 +65,15 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
   const [nombreNuevo, setNombreNuevo] = useState<string>('');
   const [descNueva, setDescNueva] = useState<string>('');
 
+  // Pestaña activa y comparador de versiones
+  const [pestana, setPestana] = useState<'lista' | 'comparar'>('lista');
+  const [perfilAId, setPerfilAId] = useState<number>(0);
+  const [perfilBId, setPerfilBId] = useState<number>(0);
+  const [comparando, setComparando] = useState<boolean>(false);
+  const [comparacion, setComparacion] = useState<ResultadoComparacion | null>(null);
+  const [filtroDiff, setFiltroDiff] = useState<string>('');
+  const [soloCursosDiff, setSoloCursosDiff] = useState<boolean>(true);
+
   const cargarPerfiles = async () => {
     try {
       setLoading(true);
@@ -35,6 +81,10 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
       if (!res.ok) throw new Error('Error al cargar versiones de horarios.');
       const json: PerfilHorario[] = await res.json();
       setPerfiles(json);
+      if (json.length > 0 && perfilAId === 0) {
+        setPerfilAId(json[0].id);
+        setPerfilBId(json.length > 1 ? json[1].id : 0);
+      }
     } catch (err: any) {
       toast.error(err.message || 'Error al conectar con el servidor.');
     } finally {
@@ -143,7 +193,43 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
     }
   };
 
+  const handleComparar = async () => {
+    if (!perfilAId) {
+      toast.error('Selecciona una versión base para comparar.');
+      return;
+    }
+    if (perfilAId === perfilBId) {
+      toast.error('Elige dos versiones distintas (o compara contra el Horario Actual).');
+      return;
+    }
+    setComparando(true);
+    try {
+      const res = await fetch(
+        `${apiBaseUrl}/perfiles-horario/comparar?perfil_a_id=${perfilAId}&perfil_b_id=${perfilBId}`
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.detail || 'Error al comparar versiones.');
+      setComparacion(json);
+    } catch (err: any) {
+      toast.error(err.message || 'No se pudo comparar las versiones.');
+    } finally {
+      setComparando(false);
+    }
+  };
+
   if (!isOpen) return null;
+
+  const diferenciasFiltradas = (comparacion?.diferencias || []).filter((d) => {
+    if (soloCursosDiff && d.ambito !== 'CURSO' && d.ambito !== 'ELECTIVO') return false;
+    if (!filtroDiff.trim()) return true;
+    const q = filtroDiff.toLowerCase();
+    return (
+      d.entidad.toLowerCase().includes(q) ||
+      d.dia.toLowerCase().includes(q) ||
+      d.antes.toLowerCase().includes(q) ||
+      d.despues.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
@@ -171,8 +257,179 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
           </button>
         </div>
 
+        {/* Pestañas: Versiones vs Comparador */}
+        <div className="px-6 pt-3 pb-2 bg-white border-b border-slate-200 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPestana('lista')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              pestana === 'lista'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Versiones Guardadas ({perfiles.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPestana('comparar')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              pestana === 'comparar'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            <GitCompare className="w-3.5 h-3.5" />
+            <span>Comparar 2 Versiones</span>
+          </button>
+        </div>
+
         {/* Contenido con Scroll */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1">
+          {pestana === 'comparar' ? (
+            <div className="space-y-4 text-xs">
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-5">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Versión Base (Antes)
+                  </label>
+                  <select
+                    value={perfilAId}
+                    onChange={(e) => setPerfilAId(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-semibold"
+                  >
+                    {perfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre} {p.es_activo ? '(Activa)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-5">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Comparar contra (Después)
+                  </label>
+                  <select
+                    value={perfilBId}
+                    onChange={(e) => setPerfilBId(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-semibold"
+                  >
+                    <option value={0}>Horario Actual (En pantalla)</option>
+                    {perfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre} {p.es_activo ? '(Activa)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="button"
+                    onClick={handleComparar}
+                    disabled={comparando || perfiles.length === 0}
+                    className="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {comparando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitCompare className="w-3.5 h-3.5" />}
+                    <span>Comparar</span>
+                  </button>
+                </div>
+              </div>
+
+              {comparacion && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-200">
+                      <div className="text-[10px] font-bold uppercase text-slate-500">Total cambios</div>
+                      <div className="text-lg font-black text-slate-900">{comparacion.resumen.total_cambios}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                      <div className="text-[10px] font-bold uppercase text-amber-700">Modificados</div>
+                      <div className="text-lg font-black text-amber-900">{comparacion.resumen.modificados}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <div className="text-[10px] font-bold uppercase text-emerald-700">Agregados</div>
+                      <div className="text-lg font-black text-emerald-900">{comparacion.resumen.agregados}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                      <div className="text-[10px] font-bold uppercase text-rose-700">Eliminados</div>
+                      <div className="text-lg font-black text-rose-900">{comparacion.resumen.eliminados}</div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={filtroDiff}
+                        onChange={(e) => setFiltroDiff(e.target.value)}
+                        placeholder="Filtrar por curso, día, asignatura o docente..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={soloCursosDiff}
+                        onChange={(e) => setSoloCursosDiff(e.target.checked)}
+                        className="rounded text-indigo-600"
+                      />
+                      <span>Solo clases de cursos y electivos</span>
+                    </label>
+                  </div>
+
+                  {diferenciasFiltradas.length === 0 ? (
+                    <div className="p-6 text-center bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 font-semibold">
+                      No hay diferencias con el filtro actual (ambas versiones coinciden).
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl overflow-hidden max-h-[340px] overflow-y-auto">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead className="bg-slate-100 text-slate-700 sticky top-0">
+                          <tr>
+                            <th className="px-3 py-2 font-bold">Curso / Docente</th>
+                            <th className="px-3 py-2 font-bold">Día y Bloque</th>
+                            <th className="px-3 py-2 font-bold">Antes ({comparacion.perfil_a.nombre.slice(0, 18)})</th>
+                            <th className="px-3 py-2 font-bold">Después ({comparacion.perfil_b.nombre.slice(0, 18)})</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {diferenciasFiltradas.map((d, idx) => (
+                            <tr key={idx} className="hover:bg-slate-50">
+                              <td className="px-3 py-2 font-bold text-slate-800 whitespace-nowrap">
+                                <span
+                                  className={`inline-block w-2 h-2 rounded-full mr-1.5 ${
+                                    d.tipo_cambio === 'AGREGADO'
+                                      ? 'bg-emerald-500'
+                                      : d.tipo_cambio === 'ELIMINADO'
+                                      ? 'bg-rose-500'
+                                      : 'bg-amber-500'
+                                  }`}
+                                />
+                                {d.entidad}
+                              </td>
+                              <td className="px-3 py-2 text-slate-600 whitespace-nowrap">
+                                {d.dia} · {d.bloque.split('(')[0].trim()}
+                              </td>
+                              <td className="px-3 py-2 text-rose-800 bg-rose-50/40">{d.antes}</td>
+                              <td className="px-3 py-2 text-emerald-900 bg-emerald-50/40 font-semibold">
+                                <span className="inline-flex items-center gap-1">
+                                  <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                                  {d.despues}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Formulario: Guardar Versión Actual */}
           <form
             onSubmit={handleGuardarActual}
@@ -321,6 +578,8 @@ export const ModalPerfilesHorario: React.FC<ModalPerfilesHorarioProps> = ({
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
 
         {/* Footer */}

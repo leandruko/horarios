@@ -98,6 +98,8 @@ def ejecutar_migraciones():
                     conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN posicion_anterior_dia VARCHAR(20)"))
                 if "posicion_anterior_bloque" not in cols_horario:
                     conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN posicion_anterior_bloque VARCHAR(50)"))
+                if "bloque_fijo" not in cols_horario:
+                    conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN bloque_fijo BOOLEAN DEFAULT 0"))
         except Exception as e:
             print("Migracion horarios_generados advertencia:", e)
 
@@ -118,6 +120,33 @@ def ejecutar_migraciones():
                 conn.execute(text("INSERT INTO cursos (nombre, nivel, jornada, sala) VALUES ('EPJA Nivel 2', 'EPJA', 'VESPERTINA', 'Sala EPJA 2')"))
         except Exception as e:
             print("Migracion cursos EPJA advertencia:", e)
+
+        try:
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS salas_compartidas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    nombre VARCHAR(120) NOT NULL UNIQUE,
+                    capacidad_simultanea INTEGER NOT NULL DEFAULT 1,
+                    activa BOOLEAN DEFAULT 1
+                )
+            """))
+            existentes = {r[0] for r in conn.execute(text("SELECT nombre FROM salas_compartidas")).fetchall()}
+            salas_default = [
+                ("Gimnasio Techado / Cancha", 1),
+                ("Laboratorio de Ciencias", 1),
+                ("Laboratorio de Informática / Enlaces", 1),
+                ("Sala de Música y Sonido", 1),
+                ("Taller de Artes", 1),
+                ("Biblioteca CRA", 1),
+            ]
+            for nom_s, cap_s in salas_default:
+                if nom_s not in existentes:
+                    conn.execute(
+                        text("INSERT INTO salas_compartidas (nombre, capacidad_simultanea, activa) VALUES (:n, :c, 1)"),
+                        {"n": nom_s, "c": cap_s},
+                    )
+        except Exception as e:
+            print("Migracion salas_compartidas advertencia:", e)
         conn.commit()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

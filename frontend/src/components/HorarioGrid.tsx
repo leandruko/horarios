@@ -26,6 +26,15 @@ import {
   Sparkles,
   CalendarDays,
   Trash2,
+  Lock,
+  Unlock,
+  Undo2,
+  Redo2,
+  ShieldCheck,
+  Building2,
+  UserCheck,
+  AlertTriangle,
+  FileDown,
 } from 'lucide-react';
 import {
   HorarioItemDetallado,
@@ -36,6 +45,33 @@ import {
 import ModalPerfilesHorario from './ModalPerfilesHorario';
 import { ModalClonarReemplazo } from './ModalClonarReemplazo';
 import ConfirmModal from './ConfirmModal';
+import ModalPrechequeo from './ModalPrechequeo';
+import ModalProfesoresLibres from './ModalProfesoresLibres';
+import ModalSalasCompartidas from './ModalSalasCompartidas';
+
+type AccionHistorial =
+  | {
+      tipo: 'MOVER';
+      horarioId: number;
+      desdeDia: string;
+      desdeBloque: string;
+      haciaDia: string;
+      haciaBloque: string;
+      etiqueta: string;
+    }
+  | {
+      tipo: 'INTERCAMBIAR';
+      id1: number;
+      id2: number;
+      etiqueta: string;
+    }
+  | {
+      tipo: 'FIJAR';
+      horarioId: number;
+      valorAnterior: boolean;
+      valorNuevo: boolean;
+      etiqueta: string;
+    };
 
 interface HorarioGridProps {
   data: GenerarHorarioResponse | null;
@@ -46,6 +82,7 @@ interface HorarioGridProps {
   apiBaseUrl?: string;
   onVerAuditoriaVentanas?: () => void;
   onVerRecomendaciones?: () => void;
+  onNavegarSeccion?: (seccion: string) => void;
   onRecargar?: () => void | Promise<void>;
 }
 
@@ -89,14 +126,257 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   apiBaseUrl = '/api-backend',
   onVerAuditoriaVentanas,
   onVerRecomendaciones,
+  onNavegarSeccion,
   onRecargar,
 }) => {
   // Modo de visualización enfocado (evita mostrar los 16 cursos apilados al entrar)
-  const [modoVista, setModoVista] = useState<'curso' | 'docente' | 'general'>('curso');
+  const [modoVista, setModoVista] = useState<'curso' | 'docente' | 'sala' | 'general'>('curso');
+  const [salaFiltro, setSalaFiltro] = useState<string>('todos');
+  const [mostrarModalProfesoresLibres, setMostrarModalProfesoresLibres] = useState<boolean>(false);
+  const [mostrarModalSalas, setMostrarModalSalas] = useState<boolean>(false);
   const [busquedaDocente, setBusquedaDocente] = useState<string>('');
   const [menuRegenerar, setMenuRegenerar] = useState<boolean>(false);
   const [menuHerramientas, setMenuHerramientas] = useState<boolean>(false);
+  const [menuPdf, setMenuPdf] = useState<boolean>(false);
+  const [descargandoPdf, setDescargandoPdf] = useState<boolean>(false);
+
+  const handleDescargarPdf = async (modo: 'cursos' | 'docentes', entidadId?: number) => {
+    setMenuPdf(false);
+    const toastId = toast.loading('Generando PDF listo para imprimir...');
+    setDescargandoPdf(true);
+    try {
+      const qs = new URLSearchParams({ modo, t: String(Date.now()) });
+      if (entidadId) qs.set('entidad_id', String(entidadId));
+      const res = await fetch(`${apiBaseUrl}/exportar-pdf?${qs.toString()}`, { cache: 'no-store' });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'No se pudo generar el PDF.');
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+      a.download = `Horarios_ALafken_${modo}${entidadId ? `_${entidadId}` : ''}_${stamp}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success('PDF descargado (A4 horizontal listo para imprimir).', { id: toastId });
+    } catch (err: any) {
+      toast.error(err.message || 'Error al generar PDF.', { id: toastId });
+    } finally {
+      setDescargandoPdf(false);
+    }
+  };
   const [mostrarFiltrosExtra, setMostrarFiltrosExtra] = useState<boolean>(false);
+  const [mostrarModalPrechequeo, setMostrarModalPrechequeo] = useState<boolean>(false);
+  const [confirmDesfijarTodos, setConfirmDesfijarTodos] = useState<boolean>(false);
+
+  // Pila de Deshacer / Rehacer (Ctrl+Z / Ctrl+Y) para movimientos, intercambios y candados
+  const [undoStack, setUndoStack] = useState<AccionHistorial[]>([]);
+  const [redoStack, setRedoStack] = useState<AccionHistorial[]>([]);
+  const [ejecutandoUndoRedo, setEjecutandoUndoRedo] = useState<boolean>(false);
+
+  const totalBloquesFijos = useMemo(() => {
+    if (!data?.horarios) return 0;
+    const vistosElectivo = new Set<string>();
+    let count = 0;
+    for (const h of data.horarios) {
+      if (!h.bloque_fijo) continue;
+      if (h.tipo_actividad === 'ELECTIVO' && h.banda_electiva_id) {
+        const key = `${h.banda_electiva_id}|${h.dia}|${h.bloque}`;
+        if (vistosElectivo.has(key)) continue;
+        vistosElectivo.add(key);
+      }
+      count += 1;
+    }
+    return count;
+  }, [data?.horarios]);
+
+  const registrarAccionHistorial = (accion: AccionHistorial) => {
+    setUndoStack((prev) => [...prev.slice(-29), accion]);
+    setRedoStack([]);
+  };
+
+  const ejecutarAccionHistorial = async (accion: AccionHistorial, direccion: 'undo' | 'redo') => {
+    const label = direccion === 'undo' ? `Deshaciendo: ${accion.etiqueta}` : `Rehaciendo: ${accion.etiqueta}`;
+    const toastId = toast.loading(label);
+    setEjecutandoUndoRedo(true);
+    try {
+      if (accion.tipo === 'MOVER') {
+        const diaObjetivo = direccion === 'undo' ? accion.desdeDia : accion.haciaDia;
+        const bloqueObjetivo = direccion === 'undo' ? accion.desdeBloque : accion.haciaBloque;
+        const res = await fetch(`${apiBaseUrl}/horarios/mover-bloque`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            horario_id: accion.horarioId,
+            nuevo_dia: diaObjetivo,
+            nuevo_bloque: bloqueObjetivo,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.detail || 'No se pudo revertir el movimiento.');
+      } else if (accion.tipo === 'INTERCAMBIAR') {
+        const res = await fetch(`${apiBaseUrl}/horarios/intercambiar-bloques`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            horario_id_1: accion.id1,
+            horario_id_2: accion.id2,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.detail || 'No se pudo revertir el intercambio.');
+      } else if (accion.tipo === 'FIJAR') {
+        const valorObjetivo = direccion === 'undo' ? accion.valorAnterior : accion.valorNuevo;
+        const res = await fetch(`${apiBaseUrl}/horarios/${accion.horarioId}/fijar`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bloque_fijo: valorObjetivo }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.detail || 'No se pudo cambiar el candado.');
+      }
+      toast.success(
+        direccion === 'undo' ? `Deshecho: ${accion.etiqueta}` : `Rehecho: ${accion.etiqueta}`,
+        { id: toastId }
+      );
+      if (onRecargar) await onRecargar();
+      return true;
+    } catch (err: any) {
+      toast.error(err.message || 'No se pudo completar la acción.', { id: toastId });
+      return false;
+    } finally {
+      setEjecutandoUndoRedo(false);
+    }
+  };
+
+  const handleDeshacer = async () => {
+    if (ejecutandoUndoRedo || undoStack.length === 0) return;
+    const ultima = undoStack[undoStack.length - 1];
+    const ok = await ejecutarAccionHistorial(ultima, 'undo');
+    if (ok) {
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((prev) => [...prev.slice(-29), ultima]);
+    }
+  };
+
+  const handleRehacer = async () => {
+    if (ejecutandoUndoRedo || redoStack.length === 0) return;
+    const siguiente = redoStack[redoStack.length - 1];
+    const ok = await ejecutarAccionHistorial(siguiente, 'redo');
+    if (ok) {
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((prev) => [...prev.slice(-29), siguiente]);
+    }
+  };
+
+  // Atajos de teclado Ctrl+Z y Ctrl+Y / Ctrl+Shift+Z en la grilla
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undoStack.length > 0 && !ejecutandoUndoRedo) {
+          e.preventDefault();
+          handleDeshacer();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (redoStack.length > 0 && !ejecutandoUndoRedo) {
+          e.preventDefault();
+          handleRehacer();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const handleToggleFijarBloque = async (item: HorarioItemDetallado, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (ejecutandoMovimiento || ejecutandoUndoRedo) return;
+    const valorAnterior = Boolean(item.bloque_fijo);
+    const valorNuevo = !valorAnterior;
+    const toastId = toast.loading(valorNuevo ? 'Fijando bloque con candado...' : 'Quitando candado...');
+    try {
+      setEjecutandoMovimiento(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/${item.id}/fijar`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bloque_fijo: valorNuevo }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.detail || 'No se pudo actualizar el candado.');
+      registrarAccionHistorial({
+        tipo: 'FIJAR',
+        horarioId: item.id,
+        valorAnterior,
+        valorNuevo,
+        etiqueta: `${valorNuevo ? 'Fijar' : 'Desfijar'} ${item.asignatura || item.titulo}`,
+      });
+      toast.success(json.message || (valorNuevo ? 'Bloque fijado con candado.' : 'Candado quitado.'), {
+        id: toastId,
+      });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al cambiar candado.', { id: toastId });
+    } finally {
+      setEjecutandoMovimiento(false);
+    }
+  };
+
+  const handleDesfijarTodos = async () => {
+    const toastId = toast.loading('Quitando todos los candados...');
+    try {
+      setEjecutandoMovimiento(true);
+      const res = await fetch(`${apiBaseUrl}/horarios/desfijar-todos`, { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.detail || 'No se pudieron quitar los candados.');
+      toast.success(json.message || 'Candados eliminados.', { id: toastId });
+      if (onRecargar) await onRecargar();
+    } catch (err: any) {
+      toast.error(err.message || 'Error al quitar candados.', { id: toastId });
+    } finally {
+      setEjecutandoMovimiento(false);
+    }
+  };
+
+  const handleGenerarConPrechequeo = async (modo: 'profundo' | 'rapido') => {
+    try {
+      const res = await fetch(`${apiBaseUrl}/horarios/prechequeo`);
+      if (res.ok) {
+        const diag = await res.json();
+        if (diag && diag.factible_preliminar === false) {
+          toast.error(
+            `Se detectaron ${diag.total_errores || 1} problema(s) antes de generar. Revisa el pre-chequeo.`
+          );
+          setMostrarModalPrechequeo(true);
+          return;
+        }
+      }
+    } catch {
+      // Si falla la consulta de prechequeo, dejamos continuar la generación normal
+    }
+    if (modo === 'profundo') {
+      (onGenerarHorarioProfundo || onGenerarHorario)?.();
+    } else {
+      onGenerarHorario?.();
+    }
+  };
 
   // Drag & Drop interactivo con validación en tiempo real
   const [draggedItem, setDraggedItem] = useState<HorarioItemDetallado | null>(null);
@@ -384,6 +664,15 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         throw new Error(errJson.detail || 'Error al reubicar bloque.');
       }
       const dataRes = await res.json();
+      registrarAccionHistorial({
+        tipo: 'MOVER',
+        horarioId: modalMover.item.id,
+        desdeDia: modalMover.item.dia,
+        desdeBloque: modalMover.item.bloque,
+        haciaDia: modalMover.nuevoDia,
+        haciaBloque: modalMover.nuevoBloque,
+        etiqueta: `Mover ${modalMover.item.asignatura || modalMover.item.titulo}`,
+      });
       toast.success(dataRes.message || 'Bloque reubicado exitosamente', { id: toastId, duration: 4500 });
       setModalMover({ isOpen: false, item: null, nuevoDia: 'Lunes', nuevoBloque: '' });
       if (onRecargar) await onRecargar();
@@ -412,6 +701,12 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         throw new Error(errJson.detail || 'Error al intercambiar bloques.');
       }
       const dataRes = await res.json();
+      registrarAccionHistorial({
+        tipo: 'INTERCAMBIAR',
+        id1: modalMover.item.id,
+        id2: itemDestinoId,
+        etiqueta: `Intercambiar ${modalMover.item.asignatura || modalMover.item.titulo}`,
+      });
       toast.success(dataRes.message || 'Bloques intercambiados correctamente', { id: toastId, duration: 4500 });
       setModalMover({ isOpen: false, item: null, nuevoDia: 'Lunes', nuevoBloque: '' });
       if (onRecargar) await onRecargar();
@@ -562,12 +857,45 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     }
   }, [modoVista, cursosDisponibles, profesoresDisponibles, cursoFiltro, profesorFiltro, nivelFiltro]);
 
-  const cambiarModoVista = (nuevoModo: 'curso' | 'docente' | 'general') => {
+  // Lista de salas disponibles con conteo de usos y detección de choques simultáneos
+  const salasDisponibles = useMemo(() => {
+    if (!data?.horarios) return [] as { nombre: string; usos: number; choques: number; esEspecial: boolean }[];
+    const usosPorSala = new Map<string, number>();
+    const slotsPorSala = new Map<string, Map<string, number>>();
+    for (const h of data.horarios) {
+      const s = (h.sala || '').trim();
+      if (!s) continue;
+      usosPorSala.set(s, (usosPorSala.get(s) || 0) + 1);
+      if (!slotsPorSala.has(s)) slotsPorSala.set(s, new Map());
+      const slotKey = `${h.dia}|${h.bloque}`;
+      const sm = slotsPorSala.get(s)!;
+      sm.set(slotKey, (sm.get(slotKey) || 0) + 1);
+    }
+    const especialesKeywords = ['gimnasio', 'cancha', 'laboratorio', 'enlaces', 'música', 'musica', 'artes', 'biblioteca', 'cra', 'recurso'];
+    const arr = Array.from(usosPorSala.entries()).map(([nombre, usos]) => {
+      const sm = slotsPorSala.get(nombre)!;
+      let choques = 0;
+      sm.forEach((cnt) => {
+        if (cnt > 1) choques += 1;
+      });
+      const low = nombre.toLowerCase();
+      const esEspecial = especialesKeywords.some((k) => low.includes(k));
+      return { nombre, usos, choques, esEspecial };
+    });
+    arr.sort((a, b) => {
+      if (a.esEspecial !== b.esEspecial) return a.esEspecial ? -1 : 1;
+      return a.nombre.localeCompare(b.nombre, 'es');
+    });
+    return arr;
+  }, [data?.horarios]);
+
+  const cambiarModoVista = (nuevoModo: 'curso' | 'docente' | 'sala' | 'general') => {
     setModoVista(nuevoModo);
     setMenuRegenerar(false);
     setMenuHerramientas(false);
     if (nuevoModo === 'curso') {
       setProfesorFiltro('todos');
+      setSalaFiltro('todos');
       setNivelFiltro('todos');
       setTipoActividadFiltro('todos');
       if (cursosDisponibles.length > 0 && !cursosDisponibles.some((c) => c.id.toString() === cursoFiltro)) {
@@ -576,14 +904,24 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       }
     } else if (nuevoModo === 'docente') {
       setCursoFiltro('todos');
+      setSalaFiltro('todos');
       setNivelFiltro('todos');
       setTipoActividadFiltro('todos');
       if (profesoresDisponibles.length > 0 && !profesoresDisponibles.some((p) => p.id.toString() === profesorFiltro)) {
         setProfesorFiltro(profesoresDisponibles[0].id.toString());
       }
+    } else if (nuevoModo === 'sala') {
+      setCursoFiltro('todos');
+      setProfesorFiltro('todos');
+      setNivelFiltro('todos');
+      setTipoActividadFiltro('todos');
+      if (salasDisponibles.length > 0 && !salasDisponibles.some((s) => s.nombre === salaFiltro)) {
+        setSalaFiltro(salasDisponibles[0].nombre);
+      }
     } else {
       setCursoFiltro('todos');
       setProfesorFiltro('todos');
+      setSalaFiltro('todos');
     }
   };
 
@@ -721,6 +1059,12 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.detail || 'Error al intercambiar bloques.');
+        registrarAccionHistorial({
+          tipo: 'INTERCAMBIAR',
+          id1: item.id,
+          id2: evalRes.swapItem.id,
+          etiqueta: `Intercambiar ${item.asignatura || item.titulo} ↔ ${evalRes.swapItem.asignatura || evalRes.swapItem.titulo}`,
+        });
         toast.success(json.message || 'Bloques intercambiados correctamente.', { id: toastId });
         if (onRecargar) await onRecargar();
       } catch (err: any) {
@@ -745,6 +1089,15 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.detail || 'Error al mover el bloque.');
+      registrarAccionHistorial({
+        tipo: 'MOVER',
+        horarioId: item.id,
+        desdeDia: item.dia,
+        desdeBloque: item.bloque,
+        haciaDia: destDia,
+        haciaBloque: destBloque,
+        etiqueta: `Mover ${item.asignatura || item.titulo} a ${destDia}`,
+      });
       toast.success(json.message || 'Bloque movido correctamente.', { id: toastId });
       if (onRecargar) await onRecargar();
     } catch (err: any) {
@@ -974,13 +1327,17 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         return;
       }
 
+      if (modoVista === 'sala' && salaFiltro !== 'todos') {
+        if ((item.sala || '').trim() !== salaFiltro) return;
+      }
+
       if (mapa[item.dia] && mapa[item.dia][item.bloque]) {
         mapa[item.dia][item.bloque].push(item);
       }
     });
 
     return mapa;
-  }, [data, nivelFiltro, cursoFiltro, profesorFiltro, tipoActividadFiltro]);
+  }, [data, nivelFiltro, cursoFiltro, profesorFiltro, tipoActividadFiltro, modoVista, salaFiltro]);
 
   // Estadísticas del Horario
   const metricas = useMemo(() => {
@@ -1678,37 +2035,63 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     if (item.tipo_actividad === 'CONSEJO_PROFESORES' || item.tipo_actividad === 'CONSEJO_PARVULARIA') {
       return null;
     }
+    const puedeFijar =
+      item.tipo_actividad === 'CLASE_REGULAR' ||
+      item.tipo_actividad === 'CO_DOCENCIA' ||
+      item.tipo_actividad === 'ELECTIVO';
+    const estaFijo = Boolean(item.bloque_fijo);
+
     return (
-      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-        {item.posicion_anterior_dia && (
+      <div className="flex items-center gap-1 shrink-0">
+        {puedeFijar && (
           <button
             type="button"
-            onClick={(e) => handleRevertirBloque(item, e)}
-            className="text-amber-800 hover:text-amber-950 hover:bg-amber-100 rounded font-bold text-[10px] px-1.5 py-0.5 transition cursor-pointer border border-amber-300 bg-amber-50 shadow-2xs flex items-center gap-0.5"
-            title={`Deshacer movimiento (volver a ${item.posicion_anterior_dia} ${item.posicion_anterior_bloque ? item.posicion_anterior_bloque.split('(')[0].trim() : ''})`}
+            onClick={(e) => handleToggleFijarBloque(item, e)}
+            className={`rounded font-bold text-[10px] p-1 transition cursor-pointer border shadow-2xs flex items-center ${
+              estaFijo
+                ? 'bg-amber-100 text-amber-800 border-amber-400 hover:bg-amber-200 opacity-100'
+                : 'bg-white/90 text-slate-500 border-slate-200 hover:text-amber-700 hover:border-amber-300 opacity-0 group-hover:opacity-100'
+            }`}
+            title={
+              estaFijo
+                ? 'Bloque fijado con candado (el motor respetará este horario al regenerar). Clic para desfijar.'
+                : 'Fijar con candado para que el motor no mueva este bloque al regenerar'
+            }
           >
-            ↩ Deshacer
+            {estaFijo ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
           </button>
         )}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleAbrirModalMover(item);
-          }}
-          className="text-indigo-700 hover:text-indigo-900 hover:bg-indigo-100 rounded font-bold text-[10px] px-1.5 py-0.5 transition cursor-pointer border border-indigo-200 bg-white/90 shadow-2xs"
-          title="Mover o intercambiar este bloque para consolidar jornada o liberar el día"
-        >
-          ↔ Mover
-        </button>
-        <button
-          type="button"
-          onClick={(e) => handleAbrirGestionarQuitar(item, e)}
-          className="text-slate-400 hover:text-rose-600 font-bold text-xs p-0.5 cursor-pointer ml-0.5"
-          title="Quitar, reacomodar o eliminar este bloque"
-        >
-          ✕
-        </button>
+        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          {item.posicion_anterior_dia && (
+            <button
+              type="button"
+              onClick={(e) => handleRevertirBloque(item, e)}
+              className="text-amber-800 hover:text-amber-950 hover:bg-amber-100 rounded font-bold text-[10px] px-1.5 py-0.5 transition cursor-pointer border border-amber-300 bg-amber-50 shadow-2xs flex items-center gap-0.5"
+              title={`Deshacer movimiento (volver a ${item.posicion_anterior_dia} ${item.posicion_anterior_bloque ? item.posicion_anterior_bloque.split('(')[0].trim() : ''})`}
+            >
+              ↩ Deshacer
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleAbrirModalMover(item);
+            }}
+            className="text-indigo-700 hover:text-indigo-900 hover:bg-indigo-100 rounded font-bold text-[10px] px-1.5 py-0.5 transition cursor-pointer border border-indigo-200 bg-white/90 shadow-2xs"
+            title="Mover o intercambiar este bloque para consolidar jornada o liberar el día"
+          >
+            ↔ Mover
+          </button>
+          <button
+            type="button"
+            onClick={(e) => handleAbrirGestionarQuitar(item, e)}
+            className="text-slate-400 hover:text-rose-600 font-bold text-xs p-0.5 cursor-pointer ml-0.5"
+            title="Quitar, reacomodar o eliminar este bloque"
+          >
+            ✕
+          </button>
+        </div>
       </div>
     );
   };
@@ -2135,8 +2518,60 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             )}
           </div>
 
-          {/* 4 Acciones Principales Limpias con íconos lucide-react */}
+          {/* Acciones Principales Limpias con Deshacer/Rehacer, Candados y Pre-chequeo */}
           <div className="flex flex-wrap items-center gap-2">
+            {/* Deshacer / Rehacer (Ctrl+Z / Ctrl+Y) */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <button
+                type="button"
+                onClick={handleDeshacer}
+                disabled={undoStack.length === 0 || ejecutandoUndoRedo}
+                className="px-2.5 py-2 text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed border-r border-slate-200"
+                title={
+                  undoStack.length > 0
+                    ? `Deshacer (Ctrl+Z): ${undoStack[undoStack.length - 1].etiqueta}`
+                    : 'Deshacer (Ctrl+Z) — Sin movimientos recientes'
+                }
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRehacer}
+                disabled={redoStack.length === 0 || ejecutandoUndoRedo}
+                className="px-2.5 py-2 text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                title={
+                  redoStack.length > 0
+                    ? `Rehacer (Ctrl+Y): ${redoStack[redoStack.length - 1].etiqueta}`
+                    : 'Rehacer (Ctrl+Y)'
+                }
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {totalBloquesFijos > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmDesfijarTodos(true)}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 rounded-xl border border-amber-300 transition-all cursor-pointer"
+                title="Hay bloques fijados con candado que el motor respetará al regenerar. Clic para quitar todos los candados."
+              >
+                <Lock className="w-3.5 h-3.5 text-amber-700" />
+                <span>{totalBloquesFijos} fijado{totalBloquesFijos !== 1 ? 's' : ''}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMostrarModalPrechequeo(true)}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-xl border border-sky-200 transition-all cursor-pointer"
+              title="Revisar jornadas, disponibilidad docente, PIE, electivos y candados antes de generar"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>Pre-chequeo</span>
+            </button>
+
             <button
               onClick={handleDescargarExcel}
               disabled={descargandoExcel || !data?.horarios || data.horarios.length === 0}
@@ -2146,6 +2581,73 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
               <FileSpreadsheet className="w-4 h-4" />
               <span>{descargandoExcel ? 'Generando...' : 'Exportar Excel'}</span>
             </button>
+
+            {/* Menú Desplegable: Exportar PDF */}
+            <div className="relative">
+              <button
+                type="button"
+                disabled={descargandoPdf || !data?.horarios || data.horarios.length === 0}
+                onClick={() => {
+                  setMenuPdf((prev) => !prev);
+                  setMenuRegenerar(false);
+                  setMenuHerramientas(false);
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-rose-800 bg-rose-50 hover:bg-rose-100 rounded-xl border border-rose-200 transition-all cursor-pointer disabled:opacity-40"
+                title="Descargar PDF A4 horizontal listo para imprimir (1 hoja por curso o por docente)"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>{descargandoPdf ? 'PDF...' : 'PDF'}</span>
+                {menuPdf ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+
+              {menuPdf && (
+                <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-40">
+                  {modoVista === 'curso' && cursoFiltro !== 'todos' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleDescargarPdf('cursos', Number(cursoFiltro))}
+                        className="w-full text-left px-3.5 py-2 hover:bg-rose-50 text-xs cursor-pointer"
+                      >
+                        <span className="font-bold text-rose-900 block">PDF Curso Actual (1 hoja)</span>
+                        <span className="text-[11px] text-slate-500">Listo para imprimir y pegar en sala.</span>
+                      </button>
+                      <div className="my-1 border-t border-slate-100" />
+                    </>
+                  )}
+                  {modoVista === 'docente' && profesorFiltro !== 'todos' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleDescargarPdf('docentes', Number(profesorFiltro))}
+                        className="w-full text-left px-3.5 py-2 hover:bg-rose-50 text-xs cursor-pointer"
+                      >
+                        <span className="font-bold text-rose-900 block">PDF Docente Actual (1 hoja)</span>
+                        <span className="text-[11px] text-slate-500">Con horas de aula, no lectivas y consejo.</span>
+                      </button>
+                      <div className="my-1 border-t border-slate-100" />
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleDescargarPdf('cursos')}
+                    className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-xs cursor-pointer"
+                  >
+                    <span className="font-bold text-slate-800 block">PDF Todos los Cursos</span>
+                    <span className="text-[11px] text-slate-500">1 hoja A4 horizontal por cada curso.</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => handleDescargarPdf('docentes')}
+                    className="w-full text-left px-3.5 py-2 hover:bg-slate-50 text-xs cursor-pointer"
+                  >
+                    <span className="font-bold text-slate-800 block">PDF Todos los Docentes</span>
+                    <span className="text-[11px] text-slate-500">1 hoja A4 horizontal por cada docente.</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               onClick={() => setMostrarModalImpresion(true)}
@@ -2181,7 +2683,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                         type="button"
                         onClick={() => {
                           setMenuRegenerar(false);
-                          (onGenerarHorarioProfundo || onGenerarHorario)?.();
+                          handleGenerarConPrechequeo('profundo');
                         }}
                         className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
                       >
@@ -2199,7 +2701,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                           type="button"
                           onClick={() => {
                             setMenuRegenerar(false);
-                            onGenerarHorario();
+                            handleGenerarConPrechequeo('rapido');
                           }}
                           className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
                         >
@@ -2266,6 +2768,36 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                   <div className="my-1 border-t border-slate-100" />
                   <button
                     type="button"
+                    onClick={() => {
+                      setMenuHerramientas(false);
+                      setMostrarModalProfesoresLibres(true);
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-emerald-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
+                  >
+                    <UserCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold text-emerald-900 block">¿Quién está libre? (Reemplazo rápido)</span>
+                      <span className="text-[11px] text-slate-500">Busca docentes libres o en no lectiva en cualquier bloque.</span>
+                    </div>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuHerramientas(false);
+                      setMostrarModalSalas(true);
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-sky-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
+                  >
+                    <Building2 className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold text-sky-900 block">Salas y Espacios Compartidos</span>
+                      <span className="text-[11px] text-slate-500">Evita choques en Gimnasio, Laboratorios y Enlaces.</span>
+                    </div>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
                     disabled={!data?.horarios || data.horarios.length === 0}
                     onClick={() => {
                       setMenuHerramientas(false);
@@ -2311,6 +2843,18 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             >
               <User className="w-3.5 h-3.5" />
               <span>Por Docente</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => cambiarModoVista('sala')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                modoVista === 'sala'
+                  ? 'bg-white text-indigo-700 shadow-xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>Por Sala</span>
             </button>
             <button
               type="button"
@@ -2425,6 +2969,76 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {modoVista === 'sala' && (
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {salasDisponibles.map((s) => {
+                  const activa = s.nombre === salaFiltro;
+                  return (
+                    <button
+                      key={s.nombre}
+                      type="button"
+                      onClick={() => setSalaFiltro(s.nombre)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                        activa
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : s.esEspecial
+                          ? 'bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <span>{s.nombre}</span>
+                      <span className={`text-[10px] px-1.5 rounded-full ${activa ? 'bg-white/20 text-white' : 'bg-white/80 text-slate-600'}`}>
+                        {s.usos}
+                      </span>
+                      {s.choques > 0 && (
+                        <span
+                          className="text-[10px] px-1.5 rounded-full bg-rose-600 text-white font-extrabold"
+                          title={`${s.choques} bloque(s) con más de 1 curso simultáneo`}
+                        >
+                          !{s.choques}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setMostrarModalSalas(true)}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold cursor-pointer"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Configurar Salas Compartidas</span>
+              </button>
+            </div>
+
+            {salaFiltro !== 'todos' && (() => {
+              const sObj = salasDisponibles.find((x) => x.nombre === salaFiltro);
+              if (!sObj) return null;
+              return (
+                <div className={`px-3.5 py-2 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  sObj.choques > 0
+                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                    : 'bg-sky-50/70 border-sky-200 text-sky-950'
+                }`}>
+                  <div className="flex items-center gap-2 font-bold">
+                    {sObj.choques > 0 ? <AlertTriangle className="w-4 h-4 text-rose-600" /> : <Building2 className="w-4 h-4 text-sky-600" />}
+                    <span>{sObj.nombre}</span>
+                    <span className="text-[11px] font-medium opacity-80">({sObj.usos} bloques semanales)</span>
+                  </div>
+                  <div className="text-[11px] font-semibold">
+                    {sObj.choques > 0
+                      ? `Atención: ${sObj.choques} horario(s) con más de un curso simultáneo en esta sala.`
+                      : 'Sin choques de sala en toda la semana.'}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -3830,6 +4444,45 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           }}
         />
       )}
+      {/* Modal Buscador de Docentes Libres (Reemplazo Rápido) */}
+      <ModalProfesoresLibres
+        isOpen={mostrarModalProfesoresLibres}
+        onClose={() => setMostrarModalProfesoresLibres(false)}
+        apiBaseUrl={apiBaseUrl}
+      />
+
+      {/* Modal Configuración de Salas Compartidas */}
+      <ModalSalasCompartidas
+        isOpen={mostrarModalSalas}
+        onClose={() => setMostrarModalSalas(false)}
+        apiBaseUrl={apiBaseUrl}
+      />
+
+      {/* Modal Pre-chequeo Inteligente de Factibilidad */}
+      <ModalPrechequeo
+        isOpen={mostrarModalPrechequeo}
+        onClose={() => setMostrarModalPrechequeo(false)}
+        apiBaseUrl={apiBaseUrl}
+        onNavegarSeccion={onNavegarSeccion}
+        onGenerarDespues={onGenerarHorarioProfundo || onGenerarHorario}
+        onRecargar={onRecargar}
+      />
+
+      {/* Modal Propio de Confirmación para Desfijar Todos los Candados */}
+      <ConfirmModal
+        isOpen={confirmDesfijarTodos}
+        titulo="Quitar todos los candados"
+        mensaje={`¿Deseas quitar el candado a los ${totalBloquesFijos} bloque(s) fijado(s)? Al regenerar el horario, el motor volverá a tener libertad para moverlos.`}
+        textoConfirmar="Sí, desfijar todos"
+        variante="warning"
+        cargando={ejecutandoMovimiento}
+        onCancel={() => setConfirmDesfijarTodos(false)}
+        onConfirm={async () => {
+          setConfirmDesfijarTodos(false);
+          await handleDesfijarTodos();
+        }}
+      />
+
       {/* Modal Propio de Confirmación para Eliminar Bloque */}
       <ConfirmModal
         isOpen={Boolean(confirmEliminarBloque)}

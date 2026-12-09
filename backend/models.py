@@ -222,6 +222,7 @@ class HorarioGenerado(Base):
 
     titulo = Column(String(150), nullable=False)
     sala = Column(String(100), nullable=True)  # Espacio / Sala asignada (ej: "Lab. Ciencias", "Sala de Profesores", "Sala 3° Medio")
+    bloque_fijo = Column(Boolean, default=False)  # Candado: el solver respeta esta posición al regenerar
 
     carga_academica = relationship("CargaAcademica", back_populates="horarios")
     profesor = relationship("Profesor", foreign_keys=[profesor_id])
@@ -248,3 +249,16 @@ class PerfilHorario(Base):
     score_confort = Column(Float, default=100.0)
     score_normativa = Column(Float, default=100.0)
     datos_json = Column(Text, nullable=False)
+
+
+class SalaCompartida(Base):
+    """
+    Espacios físicos compartidos del colegio (Gimnasio, Laboratorios, Enlaces, Música, Artes, CRA).
+    El motor evita asignar más clases simultáneas que `capacidad_simultanea` en el mismo bloque.
+    """
+    __tablename__ = "salas_compartidas"
+
+    id = Column(Integer, primary_key=True, index=True)
+    nombre = Column(String(120), nullable=False, unique=True)
+    capacidad_simultanea = Column(Integer, nullable=False, default=1)
+    activa = Column(Boolean, default=True)

@@ -281,6 +281,10 @@ class ReacomodarBloqueRequest(BaseModel):
     horario_id: int
 
 
+class FijarBloqueRequest(BaseModel):
+    bloque_fijo: bool = True
+
+
 class HorarioDetalladoItem(BaseModel):
     id: int
     dia: str
@@ -290,6 +294,7 @@ class HorarioDetalladoItem(BaseModel):
     tipo_actividad: TipoActividadHorario
     titulo: str
     sala: Optional[str] = None
+    bloque_fijo: bool = False
 
     carga_academica_id: Optional[int] = None
     banda_electiva_id: Optional[int] = None
@@ -353,6 +358,19 @@ class PerfilHorarioResponse(BaseModel):
     total_ventanas: int
     score_confort: float
     score_normativa: float
+
+    class Config:
+        from_attributes = True
+
+
+class SalaCompartidaCreate(BaseModel):
+    nombre: str = Field(..., min_length=2, max_length=120)
+    capacidad_simultanea: int = Field(default=1, ge=1, le=10)
+    activa: bool = True
+
+
+class SalaCompartidaResponse(SalaCompartidaCreate):
+    id: int
 
     class Config:
         from_attributes = True
