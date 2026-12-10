@@ -12,7 +12,7 @@ echo.
 :: 1. Verificar si ya existe el entorno virtual listo con las librerias
 set "VENV_PY=%~dp0.venv\Scripts\python.exe"
 if exist "%VENV_PY%" (
-    "%VENV_PY%" -c "import fastapi, uvicorn, sqlalchemy, ortools, openpyxl" >nul 2>&1
+    "%VENV_PY%" -c "import fastapi, uvicorn, sqlalchemy, ortools, openpyxl, fpdf, PIL, certifi" >nul 2>&1
     if !errorlevel! equ 0 (
         goto :INICIAR_APP
     )

@@ -373,30 +373,32 @@ class HorarioPDFExporter:
                 continue
 
             prof = profs_map.get(h.profesor_id)
-            prof_nom = (prof.nombre.split("(")[0].strip() if prof else "")
+            prof_nom = ((prof.nombre or "").split("(")[0].strip() if prof else "")
             if h.tipo_actividad == "CO_DOCENCIA" and h.profesor_pie_id in profs_map:
-                pie_nom = profs_map[h.profesor_pie_id].nombre.split("(")[0].strip()
+                pie_nom = (profs_map[h.profesor_pie_id].nombre or "").split("(")[0].strip()
                 prof_nom = f"{prof_nom} + PIE {pie_nom}"
 
-            titulo = h.titulo.replace("Electivo: ", "") if h.titulo else ""
+            titulo = (h.titulo or "").replace("Electivo: ", "")
             if h.carga_academica_id in cargas:
-                titulo = cargas[h.carga_academica_id].asignatura
+                titulo = cargas[h.carga_academica_id].asignatura or titulo
                 if h.tipo_actividad == "CO_DOCENCIA":
                     titulo += " (PIE)"
             sub = prof_nom
             if h.sala:
                 sub = f"{prof_nom} | {h.sala}" if prof_nom else h.sala
 
-            celdas.setdefault((h.dia, h.bloque), []).append((titulo, sub, self._color_actividad(h.tipo_actividad)))
+            tipo_act = h.tipo_actividad or "CLASE_REGULAR"
+            celdas.setdefault((h.dia, h.bloque), []).append((titulo, sub, self._color_actividad(tipo_act)))
             total_blq += 1
 
         # Determinar bloques exactos del curso
+        c_nom_seguro = curso.nombre or ""
         if curso.nivel == "EPJA" or getattr(curso, "jornada", "") == "VESPERTINA":
             bloques = list(BLOQUES_EPJA)
         elif curso.nivel == "Parvularia":
-            bloques = BLOQUES_DIURNOS[6:10] if "pre" in curso.nombre.lower() else BLOQUES_DIURNOS[:6]
+            bloques = BLOQUES_DIURNOS[6:10] if "pre" in c_nom_seguro.lower() else BLOQUES_DIURNOS[:6]
         else:
-            max_idx = 5 if (curso.nombre.startswith("1°") or curso.nombre.startswith("2°")) and curso.nivel == "Basica" else (7 if curso.nivel == "Basica" else 8)
+            max_idx = 5 if (c_nom_seguro.startswith("1°") or c_nom_seguro.startswith("2°")) and curso.nivel == "Basica" else (7 if curso.nivel == "Basica" else 8)
             for (_, b_k) in celdas.keys():
                 if b_k in BLOQUES_DIURNOS:
                     max_idx = max(max_idx, BLOQUES_DIURNOS.index(b_k))
@@ -455,10 +457,11 @@ class HorarioPDFExporter:
                 blq_no_lect += 1
 
             curso = cursos_map.get(h.curso_id)
-            asig = cargas[h.carga_academica_id].asignatura if h.carga_academica_id in cargas else h.titulo
-            linea1 = f"{curso.nombre}: {asig}" if curso else (asig or h.titulo)
-            linea2 = h.sala or h.tipo_actividad.replace("_", " ").title()
-            celdas.setdefault((h.dia, h.bloque), []).append((linea1, linea2, self._color_actividad(h.tipo_actividad)))
+            asig = cargas[h.carga_academica_id].asignatura if h.carga_academica_id in cargas else (h.titulo or "")
+            linea1 = f"{curso.nombre}: {asig}" if curso else (asig or h.titulo or "")
+            tipo_act = h.tipo_actividad or "CLASE_REGULAR"
+            linea2 = h.sala or tipo_act.replace("_", " ").title()
+            celdas.setdefault((h.dia, h.bloque), []).append((linea1, linea2, self._color_actividad(tipo_act)))
 
         max_diurno = 8
         for (_, b_k) in celdas.keys():

@@ -150,6 +150,11 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       const res = await fetch(`${apiBaseUrl}/exportar-pdf?${qs.toString()}`, { cache: 'no-store' });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        if (res.status === 404) {
+          throw new Error(
+            'El ejecutable Horarios_ALafken.exe de este PC es una versión anterior y aún no incluye el generador PDF. Actualiza la carpeta del portable con el nuevo Horarios_ALafken_Portable.zip (conservando tu horarios.db).'
+          );
+        }
         throw new Error(err.detail || 'No se pudo generar el PDF.');
       }
       const blob = await res.blob();

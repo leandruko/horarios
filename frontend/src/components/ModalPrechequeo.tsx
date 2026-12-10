@@ -61,6 +61,11 @@ export const ModalPrechequeo: React.FC<ModalPrechequeoProps> = ({
       const res = await fetch(`${apiBaseUrl}/horarios/prechequeo`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 404) {
+          throw new Error(
+            'El ejecutable Horarios_ALafken.exe instalado en este PC es una versión anterior y aún no incluye el motor de Pre-chequeo. Reemplaza la carpeta del portable con el nuevo Horarios_ALafken_Portable.zip (conservando tu horarios.db).'
+          );
+        }
         throw new Error(json.detail || 'No se pudo ejecutar el pre-chequeo.');
       }
       setResultado(json);
