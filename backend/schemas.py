@@ -343,15 +343,35 @@ class ResumenEstadisticas(BaseModel):
 # ==========================================
 # 8. Esquemas para Perfiles / Versiones de Horario
 # ==========================================
+EstadoVersionHorario = Literal["BORRADOR", "EN_REVISION", "OFICIAL", "AUTO_RESPALDO", "ARCHIVADA"]
+
+
 class PerfilHorarioCreate(BaseModel):
     nombre: str = Field(..., min_length=2, max_length=120, example="Horario Oficial Marzo 2026")
     descripcion: Optional[str] = Field(None, max_length=300, example="Versión con 0 ventanas y 25 días libres")
+    codigo_version: Optional[str] = Field(None, max_length=24, example="v1.1")
+    tipo_salto: Literal["menor", "mayor"] = Field(default="menor")
+    estado: EstadoVersionHorario = Field(default="BORRADOR")
+    notas_cambio: Optional[str] = Field(None, max_length=1000)
+
+
+class PerfilHorarioUpdate(BaseModel):
+    nombre: Optional[str] = Field(None, min_length=2, max_length=120)
+    descripcion: Optional[str] = Field(None, max_length=300)
+    estado: Optional[EstadoVersionHorario] = None
+    notas_cambio: Optional[str] = Field(None, max_length=1000)
+    actualizar_bloques_actuales: bool = False
 
 
 class PerfilHorarioResponse(BaseModel):
     id: int
+    codigo_version: Optional[str] = "v1.0"
     nombre: str
     descripcion: Optional[str] = None
+    estado: Optional[str] = "BORRADOR"
+    notas_cambio: Optional[str] = None
+    es_automatico: bool = False
+    origen_version: Optional[str] = None
     fecha_creacion: datetime
     es_activo: bool
     total_bloques: int
@@ -361,6 +381,20 @@ class PerfilHorarioResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class PrecargaBasicaRequest(BaseModel):
+    modo: Literal["sumar", "limpiar"] = Field(
+        default="sumar",
+        description="'sumar' agrega sin borrar ni duplicar; 'limpiar' respalda la BD actual, la vacía y precarga lo elegido.",
+    )
+    incluir_parvularia: bool = True
+    incluir_basica: bool = True
+    incluir_media: bool = True
+    incluir_epja: bool = False
+    incluir_asignaturas: bool = True
+    incluir_docentes_base: bool = True
+    incluir_salas_compartidas: bool = True
 
 
 class SalaCompartidaCreate(BaseModel):

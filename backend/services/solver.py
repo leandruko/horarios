@@ -1999,6 +1999,11 @@ class TimetableSolverService:
         # =====================================================================
         # PERSISTENCIA Y FORMATEO DE RESULTADOS
         # =====================================================================
+        try:
+            from services.versioning import crear_auto_respaldo_previo
+            crear_auto_respaldo_previo(self.db, motivo="Auto-respaldo previo a nueva generación del motor")
+        except Exception:
+            pass
         self.db.query(HorarioGenerado).delete()
         nuevos_horarios: List[HorarioGenerado] = []
         cargas_dict = {c.id: c for c in cargas}

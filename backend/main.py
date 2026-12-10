@@ -35,6 +35,8 @@ from services.compliance import ComplianceValidatorService, BLOQUES_DIURNOS_ORDE
 from services.excel_exporter import ExcelExportService
 from services.pdf_exporter import HorarioPDFExporter
 from services import excel_importer
+from services import versioning as versioning_service
+from services import precarga_basica as precarga_service
 from services.recommendations import RecommendationsService
 from services import updater as updater_service
 
@@ -2151,73 +2153,157 @@ def listar_perfiles_horario(db: Session = Depends(get_db)):
     return db.query(models.PerfilHorario).order_by(models.PerfilHorario.fecha_creacion.desc()).all()
 
 
+@app.get(
+    "/perfiles-horario/siguiente-version",
+    tags=["Perfiles de Horario"],
+    summary="Calcula el siguiente número de versión sugerido (menor v1.X y mayor vX.0)",
+)
+def obtener_siguiente_version_horario(db: Session = Depends(get_db)):
+    return {
+        "menor": versioning_service.calcular_siguiente_codigo_version(db, tipo_salto="menor"),
+        "mayor": versioning_service.calcular_siguiente_codigo_version(db, tipo_salto="mayor"),
+    }
+
+
 @app.post(
     "/perfiles-horario",
     response_model=schemas.PerfilHorarioResponse,
     tags=["Perfiles de Horario"],
-    summary="Guardar horario generado actual como un nuevo perfil",
+    summary="Guardar horario generado actual como una nueva versión (nunca sobrescribe las anteriores)",
 )
 def guardar_perfil_horario(perfil_in: schemas.PerfilHorarioCreate, db: Session = Depends(get_db)):
     horarios = db.query(models.HorarioGenerado).all()
     if not horarios:
         raise HTTPException(status_code=400, detail="No hay ningún horario generado en el sistema para guardar.")
 
-    items = []
-    for h in horarios:
-        items.append({
-            "carga_academica_id": h.carga_academica_id,
-            "profesor_id": h.profesor_id,
-            "profesor_pie_id": h.profesor_pie_id,
-            "curso_id": h.curso_id,
-            "banda_electiva_id": h.banda_electiva_id,
-            "grupo_colaborativo_id": h.grupo_colaborativo_id,
-            "dia": h.dia,
-            "bloque": h.bloque,
-            "posicion_anterior_dia": getattr(h, "posicion_anterior_dia", None),
-            "posicion_anterior_bloque": getattr(h, "posicion_anterior_bloque", None),
-            "tipo_actividad": h.tipo_actividad,
-            "titulo": h.titulo,
-            "sala": h.sala,
-            "bloque_fijo": bool(getattr(h, "bloque_fijo", False)),
-        })
+    items = versioning_service.serializar_horarios_actuales(db)
+    total_ventanas, score_conf, score_norm = versioning_service._calcular_metricas_horarios(db, horarios)
 
-    from services.solver import BLOQUES_DIURNOS
-    profs = db.query(models.Profesor).all()
-    total_ventanas = 0
-    for p in profs:
-        h_p = [h for h in horarios if h.profesor_id == p.id or h.profesor_pie_id == p.id]
-        for d in ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"]:
-            acts = [h for h in h_p if h.dia == d and h.bloque in BLOQUES_DIURNOS]
-            if not acts:
-                continue
-            idxs = [BLOQUES_DIURNOS.index(h.bloque) for h in acts]
-            for i in range(min(idxs), max(idxs)):
-                if i not in idxs:
-                    if d == "Martes" and i == 9:
-                        continue
-                    total_ventanas += 1
-
-    compliance_service = ComplianceValidatorService(db=db)
-    res_norm = compliance_service.auditar_cumplimiento_general()
-    score_norm = res_norm.get("score_global", 93.4)
-    score_conf = max(10.0, round(100.0 - (total_ventanas * 1.5), 1))
+    activo_anterior = db.query(models.PerfilHorario).filter(models.PerfilHorario.es_activo == True).first()
+    origen_txt = (
+        f"Derivado de {getattr(activo_anterior, 'codigo_version', None) or 'v1.0'} ({activo_anterior.nombre})"
+        if activo_anterior
+        else "Versión inicial"
+    )
+    codigo_v = (
+        perfil_in.codigo_version.strip()
+        if perfil_in.codigo_version and perfil_in.codigo_version.strip()
+        else versioning_service.calcular_siguiente_codigo_version(db, tipo_salto=perfil_in.tipo_salto)
+    )
 
     db.query(models.PerfilHorario).update({"es_activo": False})
 
     nuevo_perfil = models.PerfilHorario(
+        codigo_version=codigo_v,
         nombre=perfil_in.nombre,
         descripcion=perfil_in.descripcion,
+        estado=perfil_in.estado or "BORRADOR",
+        notas_cambio=perfil_in.notas_cambio,
+        es_automatico=False,
+        origen_version=origen_txt,
         es_activo=True,
         total_bloques=len(items),
         total_ventanas=total_ventanas,
         score_confort=score_conf,
         score_normativa=score_norm,
-        datos_json=json.dumps(items),
+        datos_json=json.dumps(items, ensure_ascii=False),
     )
     db.add(nuevo_perfil)
     db.commit()
     db.refresh(nuevo_perfil)
     return nuevo_perfil
+
+
+@app.patch(
+    "/perfiles-horario/{perfil_id}",
+    response_model=schemas.PerfilHorarioResponse,
+    tags=["Perfiles de Horario"],
+    summary="Actualiza estado, nombre, notas o snapshot de una versión existente",
+)
+def actualizar_perfil_horario(
+    perfil_id: int,
+    perfil_upd: schemas.PerfilHorarioUpdate,
+    db: Session = Depends(get_db),
+):
+    perfil = db.query(models.PerfilHorario).filter(models.PerfilHorario.id == perfil_id).first()
+    if not perfil:
+        raise HTTPException(status_code=404, detail="Versión de horario no encontrada.")
+
+    if perfil_upd.nombre is not None:
+        perfil.nombre = perfil_upd.nombre.strip()
+    if perfil_upd.descripcion is not None:
+        perfil.descripcion = perfil_upd.descripcion.strip()
+    if perfil_upd.estado is not None:
+        perfil.estado = perfil_upd.estado
+        if perfil_upd.estado != "AUTO_RESPALDO":
+            perfil.es_automatico = False
+    if perfil_upd.notas_cambio is not None:
+        perfil.notas_cambio = perfil_upd.notas_cambio.strip()
+    if perfil_upd.actualizar_bloques_actuales:
+        horarios = db.query(models.HorarioGenerado).all()
+        items = versioning_service.serializar_horarios_actuales(db)
+        ventanas, confort, normativa = versioning_service._calcular_metricas_horarios(db, horarios)
+        perfil.total_bloques = len(items)
+        perfil.total_ventanas = ventanas
+        perfil.score_confort = confort
+        perfil.score_normativa = normativa
+        perfil.datos_json = json.dumps(items, ensure_ascii=False)
+
+    db.commit()
+    db.refresh(perfil)
+    return perfil
+
+
+@app.get(
+    "/perfiles-horario/{perfil_id}/exportar",
+    tags=["Perfiles de Horario"],
+    summary="Exporta una versión específica como archivo portátil (.horario.json) para compartir con otro PC",
+)
+def exportar_perfil_portable(perfil_id: int, db: Session = Depends(get_db)):
+    try:
+        filename, contenido = versioning_service.exportar_perfil_paquete(db=db, perfil_id=perfil_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=404, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error al exportar la versión: {exc}")
+
+    return Response(
+        content=contenido,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post(
+    "/perfiles-horario/importar",
+    tags=["Perfiles de Horario"],
+    summary="Importa una versión portátil (.horario.json) como nueva versión sin sobrescribir las existentes",
+)
+def importar_perfil_portable(payload: Dict[str, Any], db: Session = Depends(get_db)):
+    contenido_b64 = (payload or {}).get("contenido_base64")
+    activar = bool((payload or {}).get("activar_inmediatamente", False))
+    if not contenido_b64 or not isinstance(contenido_b64, str):
+        raise HTTPException(status_code=400, detail="Falta el archivo de versión (.horario.json) para importar.")
+    if "," in contenido_b64:
+        contenido_b64 = contenido_b64.split(",", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(contenido_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Error al decodificar el archivo de versión.")
+
+    try:
+        return versioning_service.importar_perfil_paquete(
+            db=db,
+            contenido_bytes=raw_bytes,
+            activar_inmediatamente=activar,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error al importar versión: {exc}")
 
 
 @app.post(
@@ -3293,6 +3379,18 @@ def descargar_plantilla_excel(
             "Cache-Control": "no-store",
         },
     )
+
+
+@app.post(
+    "/sistema/precarga-basica",
+    tags=["Sistema"],
+    summary="Precarga modular de Cursos, Asignaturas MINEDUC, Docentes Base y Salas para iniciar desde 0",
+)
+def precarga_basica_sistema(req: schemas.PrecargaBasicaRequest, db: Session = Depends(get_db)):
+    try:
+        return precarga_service.ejecutar_precarga_basica(db=db, req=req)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Error en precarga básica: {exc}")
 
 
 @app.post(

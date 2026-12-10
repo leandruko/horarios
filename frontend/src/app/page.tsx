@@ -33,6 +33,7 @@ import AuditoriaNormativa from '../components/AuditoriaNormativa';
 import { CentroRecomendaciones } from '../components/CentroRecomendaciones';
 import ModalActualizacion from '../components/ModalActualizacion';
 import ModalRespaldoYDatos from '../components/ModalRespaldoYDatos';
+import ModalPrecargaBasica from '../components/ModalPrecargaBasica';
 import ConfirmModal from '../components/ConfirmModal';
 import { GenerarHorarioResponse } from '../types/horario';
 
@@ -189,6 +190,7 @@ export default function Home() {
   const [sidebarMovilAbierto, setSidebarMovilAbierto] = useState<boolean>(false);
   const [mostrarActualizacion, setMostrarActualizacion] = useState<boolean>(false);
   const [mostrarRespaldoDatos, setMostrarRespaldoDatos] = useState<boolean>(false);
+  const [mostrarPrecargaBasica, setMostrarPrecargaBasica] = useState<boolean>(false);
   const [hayUpdateDisponible, setHayUpdateDisponible] = useState<boolean>(false);
   const [mostrarUtilidades, setMostrarUtilidades] = useState<boolean>(false);
   const [confirmDemoAbierto, setConfirmDemoAbierto] = useState<boolean>(false);
@@ -698,6 +700,21 @@ export default function Home() {
                 type="button"
                 onClick={() => {
                   setMostrarUtilidades(false);
+                  setMostrarPrecargaBasica(true);
+                }}
+                className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold text-indigo-900 block">Empezar desde 0 (Precarga)</span>
+                  <span className="text-[11px] text-slate-500">Precarga cursos, ramos MINEDUC y docentes base.</span>
+                </div>
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMostrarUtilidades(false);
                   setMostrarRespaldoDatos(true);
                 }}
                 className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
@@ -945,6 +962,17 @@ export default function Home() {
         onClose={() => setMostrarRespaldoDatos(false)}
         apiBaseUrl={API_BASE}
         onDatosActualizados={async () => {
+          await fetchHorarios();
+          window.location.reload();
+        }}
+      />
+
+      {/* Modal de Precarga Básica Modular (Empezar desde 0) */}
+      <ModalPrecargaBasica
+        isOpen={mostrarPrecargaBasica}
+        onClose={() => setMostrarPrecargaBasica(false)}
+        apiBaseUrl={API_BASE}
+        onPrecargaCompletada={async () => {
           await fetchHorarios();
           window.location.reload();
         }}

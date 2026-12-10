@@ -240,8 +240,13 @@ class PerfilHorario(Base):
     __tablename__ = "perfiles_horario"
 
     id = Column(Integer, primary_key=True, index=True)
+    codigo_version = Column(String(24), nullable=True, default="v1.0")
     nombre = Column(String(120), nullable=False)
     descripcion = Column(String(300), nullable=True)
+    estado = Column(String(30), nullable=True, default="BORRADOR")  # BORRADOR, EN_REVISION, OFICIAL, AUTO_RESPALDO, ARCHIVADA
+    notas_cambio = Column(Text, nullable=True)
+    es_automatico = Column(Boolean, default=False)
+    origen_version = Column(String(150), nullable=True)
     fecha_creacion = Column(DateTime, default=datetime.utcnow)
     es_activo = Column(Boolean, default=False)
     total_bloques = Column(Integer, default=0)

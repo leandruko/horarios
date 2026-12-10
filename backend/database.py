@@ -147,6 +147,32 @@ def ejecutar_migraciones():
                     )
         except Exception as e:
             print("Migracion salas_compartidas advertencia:", e)
+
+        try:
+            res = conn.execute(text("PRAGMA table_info(perfiles_horario)")).fetchall()
+            cols_perf = [r[1] for r in res]
+            if cols_perf:
+                if "codigo_version" not in cols_perf:
+                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN codigo_version VARCHAR(24) DEFAULT 'v1.0'"))
+                if "estado" not in cols_perf:
+                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN estado VARCHAR(30) DEFAULT 'BORRADOR'"))
+                if "notas_cambio" not in cols_perf:
+                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN notas_cambio TEXT"))
+                if "es_automatico" not in cols_perf:
+                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN es_automatico BOOLEAN DEFAULT 0"))
+                if "origen_version" not in cols_perf:
+                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN origen_version VARCHAR(150)"))
+                # Asignar códigos secuenciales a perfiles antiguos que aún no tenían versión
+                sin_ver = conn.execute(
+                    text("SELECT id FROM perfiles_horario WHERE codigo_version IS NULL OR codigo_version = '' ORDER BY fecha_creacion ASC, id ASC")
+                ).fetchall()
+                for idx, row in enumerate(sin_ver):
+                    conn.execute(
+                        text("UPDATE perfiles_horario SET codigo_version = :cv, estado = COALESCE(estado, 'BORRADOR') WHERE id = :pid"),
+                        {"cv": f"v1.{idx}", "pid": row[0]},
+                    )
+        except Exception as e:
+            print("Migracion perfiles_horario advertencia:", e)
         conn.commit()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
