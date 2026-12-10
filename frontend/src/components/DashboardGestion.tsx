@@ -193,7 +193,13 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   const [cargaBloquesAR, setCargaBloquesAR] = useState<number>(1);
 
   // 5. Banda Electiva (3° y 4° Medio)
+  const [editandoBandaId, setEditandoBandaId] = useState<number | null>(null);
   const [bandaNombre, setBandaNombre] = useState<string>('Banda Electivo 1 (3° y 4° Medio)');
+
+  // 2b. Edición inline de Asignaturas (Catálogo)
+  const [editandoMateriaId, setEditandoMateriaId] = useState<number | null>(null);
+  const [editMateriaNombre, setEditMateriaNombre] = useState<string>('');
+  const [editMateriaArea, setEditMateriaArea] = useState<string>('General');
   const [bandaBloques, setBandaBloques] = useState<number>(6);
   const [bandaBloquesPorDia, setBandaBloquesPorDia] = useState<2 | 3>(2);
   const [bandaPreferencia, setBandaPreferencia] = useState<'PRIMERA_HORA' | 'ULTIMA_HORA' | 'LIBRE'>('PRIMERA_HORA');
@@ -668,6 +674,66 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
     }
   };
 
+  const handleIniciarEdicionMateria = (m: Materia) => {
+    setEditandoMateriaId(m.id);
+    setEditMateriaNombre(m.nombre);
+    setEditMateriaArea(m.area || 'General');
+  };
+
+  const handleCancelarEdicionMateria = () => {
+    setEditandoMateriaId(null);
+    setEditMateriaNombre('');
+    setEditMateriaArea('General');
+  };
+
+  const handleGuardarEdicionMateria = async (materiaId: number) => {
+    if (!editMateriaNombre.trim()) {
+      setAlerta({ tipo: 'error', mensaje: 'El nombre de la asignatura no puede estar vacío.' });
+      return;
+    }
+    try {
+      const res = await fetch(`${apiBaseUrl}/materias/${materiaId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombre: editMateriaNombre.trim(),
+          area: editMateriaArea || 'General',
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Error al actualizar asignatura.');
+      }
+      handleCancelarEdicionMateria();
+      setAlerta({ tipo: 'exito', mensaje: 'Asignatura actualizada correctamente.' });
+      await cargarTodo();
+    } catch (err: any) {
+      setAlerta({ tipo: 'error', mensaje: err.message });
+    }
+  };
+
+  const handleEliminarMateria = (m: Materia) => {
+    solicitarConfirmacion(
+      'Eliminar asignatura',
+      `¿Seguro que deseas eliminar "${m.nombre}" del catálogo institucional?`,
+      async () => {
+        try {
+          const res = await fetch(`${apiBaseUrl}/materias/${m.id}`, { method: 'DELETE' });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || 'Error al eliminar asignatura.');
+          }
+          if (editandoMateriaId === m.id) handleCancelarEdicionMateria();
+          setAlerta({ tipo: 'exito', mensaje: `Asignatura "${m.nombre}" eliminada.` });
+          await cargarTodo();
+        } catch (err: any) {
+          setAlerta({ tipo: 'error', mensaje: err.message });
+        }
+      },
+      'danger'
+    );
+  };
+
   const handleCrearCarga = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cargaCursoId || !cargaProfRegularId) {
@@ -802,6 +868,40 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
     setBandaItems(bandaItems.filter((_, i) => i !== idx));
   };
 
+  const handleIniciarEdicionBanda = (b: BandaElectiva) => {
+    setEditandoBandaId(b.id);
+    setBandaNombre(b.nombre);
+    setBandaBloques(Number(b.bloques_semanales) || 6);
+    setBandaBloquesPorDia((b.bloques_por_dia === 3 ? 3 : 2) as 2 | 3);
+    setBandaPreferencia(b.preferencia_horario);
+    setBandaCursosIds((b.cursos || []).map((c) => c.id));
+    setBandaItems(
+      (b.items && b.items.length > 0
+        ? b.items.map((it) => ({
+            profesor_id: Number(it.profesor_id),
+            asignatura: it.asignatura,
+            sala: it.sala || '',
+          }))
+        : [
+            { profesor_id: 0, asignatura: '', sala: '' },
+            { profesor_id: 0, asignatura: '', sala: '' },
+          ])
+    );
+  };
+
+  const handleCancelarEdicionBanda = () => {
+    setEditandoBandaId(null);
+    setBandaNombre('Banda Electivo 1 (3° y 4° Medio)');
+    setBandaBloques(6);
+    setBandaBloquesPorDia(2);
+    setBandaPreferencia('PRIMERA_HORA');
+    setBandaCursosIds([]);
+    setBandaItems([
+      { profesor_id: 0, asignatura: '', sala: '' },
+      { profesor_id: 0, asignatura: '', sala: '' },
+    ]);
+  };
+
   const handleCrearBanda = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bandaNombre.trim()) {
@@ -813,8 +913,8 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       return;
     }
     const itemsValidos = bandaItems.filter((it) => it.profesor_id > 0 && it.asignatura.trim().length > 0);
-    if (itemsValidos.length < 2) {
-      setAlerta({ tipo: 'error', mensaje: 'Una banda electiva debe tener al menos 2 electivos en paralelo.' });
+    if (itemsValidos.length < 1) {
+      setAlerta({ tipo: 'error', mensaje: 'Agrega al menos 1 asignatura electiva con docente asignado.' });
       return;
     }
 
@@ -832,8 +932,12 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
         })),
       };
 
-      const res = await fetch(`${apiBaseUrl}/bandas-electivas`, {
-        method: 'POST',
+      const esEdicion = editandoBandaId !== null;
+      const url = esEdicion
+        ? `${apiBaseUrl}/bandas-electivas/${editandoBandaId}`
+        : `${apiBaseUrl}/bandas-electivas`;
+      const res = await fetch(url, {
+        method: esEdicion ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
@@ -843,7 +947,13 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
         throw new Error(errJson.detail || 'Error al guardar la banda electiva.');
       }
 
-      setAlerta({ tipo: 'exito', mensaje: 'Banda de electivos simultáneos registrada.' });
+      handleCancelarEdicionBanda();
+      setAlerta({
+        tipo: 'exito',
+        mensaje: esEdicion
+          ? 'Banda de electivos actualizada correctamente.'
+          : 'Banda de electivos simultáneos registrada.',
+      });
       await cargarTodo();
     } catch (err: any) {
       setAlerta({ tipo: 'error', mensaje: err.message });
@@ -894,6 +1004,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
         try {
           const res = await fetch(`${apiBaseUrl}/bandas-electivas/${id}`, { method: 'DELETE' });
           if (!res.ok) throw new Error('Error al eliminar banda electiva.');
+          if (editandoBandaId === id) handleCancelarEdicionBanda();
           setAlerta({ tipo: 'exito', mensaje: 'Banda electiva eliminada.' });
           await cargarTodo();
         } catch (err: any) {
@@ -1982,10 +2093,27 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
             <div>
-              <h3 className="text-base font-bold text-slate-900">Nueva Banda de Electivos</h3>
-              <p className="text-xs text-slate-500">
-                Los cursos seleccionados congelan sus clases regulares y se dividen en electivos simultáneos en el mismo horario.
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {editandoBandaId ? 'Editar Banda de Electivos' : 'Nueva Banda de Electivos'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {editandoBandaId
+                      ? 'Modifica el nombre, bloques, cursos o los electivos y docentes en paralelo.'
+                      : 'Los cursos seleccionados congelan sus clases regulares y se dividen en electivos simultáneos en el mismo horario.'}
+                  </p>
+                </div>
+                {editandoBandaId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelarEdicionBanda}
+                    className="shrink-0 text-xs font-semibold px-2.5 py-1 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                  >
+                    ✕ Cancelar
+                  </button>
+                )}
+              </div>
             </div>
 
             <form onSubmit={handleCrearBanda} className="space-y-4">
@@ -2099,11 +2227,11 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     <div key={idx} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
                       <div className="flex justify-between items-center">
                         <span className="text-[10px] font-bold text-indigo-900">Electivo {idx + 1}</span>
-                        {bandaItems.length > 2 && (
+                        {bandaItems.length > 1 && (
                           <button
                             type="button"
                             onClick={() => handleRemoveItemBanda(idx)}
-                            className="text-[10px] text-rose-500 hover:text-rose-700"
+                            className="text-[10px] text-rose-500 hover:text-rose-700 cursor-pointer"
                           >
                             ✕ Quitar
                           </button>
@@ -2157,9 +2285,9 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               <button
                 type="submit"
                 disabled={cargandoDatos}
-                className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow transition-all"
+                className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs shadow transition-all cursor-pointer"
               >
-                + Crear Banda de Electivos
+                {editandoBandaId ? 'Guardar Cambios de la Banda' : '+ Crear Banda de Electivos'}
               </button>
             </form>
           </div>
@@ -2181,7 +2309,14 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               </div>
             ) : (
               bandas.map((b) => (
-                <div key={b.id} className="bg-white rounded-2xl shadow-sm border border-indigo-200 p-5 space-y-4">
+                <div
+                  key={b.id}
+                  className={`bg-white rounded-2xl shadow-sm border p-5 space-y-4 transition-all ${
+                    editandoBandaId === b.id
+                      ? 'border-indigo-500 ring-2 ring-indigo-200'
+                      : 'border-indigo-200'
+                  }`}
+                >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div>
                       <div className="flex items-center gap-2">
@@ -2238,8 +2373,18 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                       </select>
 
                       <button
+                        type="button"
+                        onClick={() => handleIniciarEdicionBanda(b)}
+                        className="text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer text-xs font-bold"
+                        title="Editar nombre, bloques, cursos y asignaturas de esta banda"
+                      >
+                        Editar
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => handleEliminarBanda(b.id)}
-                        className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 p-1.5 rounded-lg transition-colors cursor-pointer text-xs font-semibold"
+                        className="text-rose-600 hover:text-rose-800 hover:bg-rose-50 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer text-xs font-semibold"
                         title="Eliminar banda electiva"
                       >
                         Eliminar
@@ -3559,13 +3704,16 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 <option value="General">General</option>
                                 <option value="Científica">Científica</option>
                                 <option value="Humanista">Humanista</option>
+                                <option value="Idiomas">Idiomas</option>
                                 <option value="Artística">Artística</option>
+                                <option value="Deportiva">Deportiva</option>
                                 <option value="Tecnológica">Tecnológica</option>
+                                <option value="Formación">Formación</option>
                               </select>
                             </div>
                             <button
                               type="submit"
-                              className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs"
+                              className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs cursor-pointer"
                             >
                               + Guardar Materia
                             </button>
@@ -3594,8 +3742,11 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 <option value="General">General</option>
                                 <option value="Científica">Científica</option>
                                 <option value="Humanista">Humanista</option>
+                                <option value="Idiomas">Idiomas</option>
                                 <option value="Artística">Artística</option>
+                                <option value="Deportiva">Deportiva</option>
                                 <option value="Tecnológica">Tecnológica</option>
+                                <option value="Formación">Formación</option>
                               </select>
                               <select
                                 value={ordenMaterias}
@@ -3609,17 +3760,93 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                             </div>
                           </div>
                           <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500 uppercase">
+                              <tr>
+                                <th className="py-2.5 px-4 font-bold">Asignatura</th>
+                                <th className="py-2.5 px-4 font-bold text-center">Área</th>
+                                <th className="py-2.5 px-4 font-bold text-right">Acciones</th>
+                              </tr>
+                            </thead>
                             <tbody className="divide-y divide-slate-200">
-                              {materiasFiltradas.map((m) => (
-                                <tr key={m.id} className="hover:bg-slate-50/50">
-                                  <td className="py-3 px-4 font-bold text-slate-800">{m.nombre}</td>
-                                  <td className="py-3 px-4 text-center">
-                                    <span className="px-2 py-0.5 rounded-full font-semibold text-[10px] bg-slate-100 text-slate-700">
-                                      {m.area || 'General'}
-                                    </span>
-                                  </td>
-                                </tr>
-                              ))}
+                              {materiasFiltradas.map((m) => {
+                                const estaEditando = editandoMateriaId === m.id;
+                                return (
+                                  <tr key={m.id} className={estaEditando ? 'bg-indigo-50/60' : 'hover:bg-slate-50/50'}>
+                                    <td className="py-2.5 px-4 font-bold text-slate-800">
+                                      {estaEditando ? (
+                                        <input
+                                          type="text"
+                                          value={editMateriaNombre}
+                                          onChange={(e) => setEditMateriaNombre(e.target.value)}
+                                          className="w-full text-xs bg-white border border-indigo-300 rounded-lg px-2.5 py-1.5 text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                          autoFocus
+                                        />
+                                      ) : (
+                                        m.nombre
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-4 text-center">
+                                      {estaEditando ? (
+                                        <select
+                                          value={editMateriaArea}
+                                          onChange={(e) => setEditMateriaArea(e.target.value)}
+                                          className="text-xs bg-white border border-indigo-300 rounded-lg px-2 py-1.5 text-slate-800 font-semibold"
+                                        >
+                                          <option value="General">General</option>
+                                          <option value="Científica">Científica</option>
+                                          <option value="Humanista">Humanista</option>
+                                          <option value="Idiomas">Idiomas</option>
+                                          <option value="Artística">Artística</option>
+                                          <option value="Deportiva">Deportiva</option>
+                                          <option value="Tecnológica">Tecnológica</option>
+                                          <option value="Formación">Formación</option>
+                                        </select>
+                                      ) : (
+                                        <span className="px-2 py-0.5 rounded-full font-semibold text-[10px] bg-slate-100 text-slate-700">
+                                          {m.area || 'General'}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                      {estaEditando ? (
+                                        <div className="inline-flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleGuardarEdicionMateria(m.id)}
+                                            className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+                                          >
+                                            Guardar
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={handleCancelarEdicionMateria}
+                                            className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold rounded-lg text-[11px] cursor-pointer"
+                                          >
+                                            Cancelar
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <div className="inline-flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleIniciarEdicionMateria(m)}
+                                            className="px-2.5 py-1 text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg font-bold text-[11px] cursor-pointer"
+                                          >
+                                            Editar
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleEliminarMateria(m)}
+                                            className="px-2.5 py-1 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg font-semibold text-[11px] cursor-pointer"
+                                          >
+                                            Eliminar
+                                          </button>
+                                        </div>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>

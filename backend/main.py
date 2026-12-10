@@ -710,8 +710,30 @@ def actualizar_materia(
     materia = db.query(models.Materia).filter(models.Materia.id == materia_id).first()
     if not materia:
         raise HTTPException(status_code=404, detail="Materia no encontrada.")
-    materia.nombre = materia_in.nombre
-    materia.area = materia_in.area or "General"
+    nuevo_nombre = materia_in.nombre.strip()
+    duplicada = (
+        db.query(models.Materia)
+        .filter(models.Materia.id != materia_id, models.Materia.nombre == nuevo_nombre)
+        .first()
+    )
+    if duplicada:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Ya existe otra asignatura llamada '{nuevo_nombre}'.",
+        )
+    nombre_anterior = materia.nombre
+    materia.nombre = nuevo_nombre
+    materia.area = (materia_in.area or "General").strip()
+
+    # Si cambió el nombre, propagar automáticamente a Cargas y Bandas Electivas vinculadas
+    if nombre_anterior != nuevo_nombre:
+        db.query(models.CargaAcademica).filter(
+            models.CargaAcademica.asignatura == nombre_anterior
+        ).update({"asignatura": nuevo_nombre})
+        db.query(models.BandaElectivaItem).filter(
+            models.BandaElectivaItem.asignatura == nombre_anterior
+        ).update({"asignatura": nuevo_nombre})
+
     db.commit()
     db.refresh(materia)
     return materia
