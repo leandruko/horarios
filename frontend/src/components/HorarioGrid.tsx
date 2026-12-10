@@ -1584,6 +1584,22 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       padding-top: 4px;
       font-weight: 600;
     }
+    .sheet {
+      position: relative;
+      overflow: hidden;
+    }
+    .sheet-watermark {
+      position: absolute;
+      top: 54%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 310px;
+      height: auto;
+      opacity: 0.085;
+      pointer-events: none;
+      z-index: 10;
+      user-select: none;
+    }
   </style>
 </head>
 <body>
@@ -1747,9 +1763,10 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       const claseSalto = idx < idsCursos.length - 1 ? 'sheet page-break' : 'sheet';
       paginas.push(`
         <div class="${claseSalto}">
+          <img src="/logocolor.png" alt="" class="sheet-watermark" onerror="this.style.display='none'" />
           <div class="header-box">
             <div style="display: flex; align-items: center; gap: 12px;">
-              <img src="/Logo.png" alt="Logo Colegio" style="height: 48px; width: 48px; object-fit: contain; border-radius: 6px;" onerror="this.src='/logo.jpg'; this.onerror=null;" />
+              <img src="/logocolor.png" alt="Logo Colegio" style="height: 52px; width: auto; object-fit: contain; border-radius: 6px;" onerror="this.src='/Logo.png'; this.onerror=null;" />
               <div>
                 <h1 class="header-title">HORARIO DE CLASES — CURSO: ${cursoInfo.nombre.toUpperCase()}</h1>
                 <div class="header-sub">Colegio A-Lafken • Nivel: ${cursoInfo.nivel} • ${infoSalida}</div>
@@ -1956,9 +1973,10 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       const claseSalto = idx < idsProfs.length - 1 ? 'sheet page-break' : 'sheet';
       paginas.push(`
         <div class="${claseSalto}">
+          <img src="/logocolor.png" alt="" class="sheet-watermark" onerror="this.style.display='none'" />
           <div class="header-box">
             <div style="display: flex; align-items: center; gap: 12px;">
-              <img src="/Logo.png" alt="Logo Colegio" style="height: 48px; width: 48px; object-fit: contain; border-radius: 6px;" onerror="this.src='/logo.jpg'; this.onerror=null;" />
+              <img src="/logocolor.png" alt="Logo Colegio" style="height: 52px; width: auto; object-fit: contain; border-radius: 6px;" onerror="this.src='/Logo.png'; this.onerror=null;" />
               <div>
                 <h1 class="header-title">HORARIO DOCENTE — ${nombreProf.toUpperCase()}</h1>
                 <div class="header-sub">

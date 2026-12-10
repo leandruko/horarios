@@ -6,7 +6,7 @@ para crear, editar, versionar y compartir horarios escolares.
 
 from datetime import datetime
 from fpdf import FPDF
-from services.pdf_exporter import _limpiar_texto_pdf, _buscar_logo
+from services.pdf_exporter import _limpiar_texto_pdf, _buscar_logo, dibujar_marca_agua_pdf
 
 
 def generar_guia_rapida_pdf() -> bytes:
@@ -39,7 +39,9 @@ def generar_guia_rapida_pdf() -> bytes:
     x_txt = 14
     if logo_path:
         try:
-            pdf.image(logo_path, x=13, y=12.5, h=15)
+            pdf.set_fill_color(255, 255, 255)
+            pdf.rect(12.2, 11.8, 15.5, 16.4, "F")
+            pdf.image(logo_path, x=13.4, y=12.6, h=14.8)
             x_txt = 31
         except Exception:
             pass
@@ -67,6 +69,7 @@ def generar_guia_rapida_pdf() -> bytes:
     dibujar_item("Confort docente y ventanas", "Minimiza horas ventana, evita dias con solo 1 o 2 bloques aislados y respeta la jornada laboral y bloqueos de cada docente.")
     dibujar_item("Salas compartidas", "Evita que dos cursos coincidan en el Gimnasio, Laboratorio de Ciencias, Enlaces, Musica, Artes o Biblioteca CRA.")
     dibujar_item("Normativa chilena", "Incorpora Co-docencia PIE, Aula de Recursos, Trabajo Colaborativo (Decreto 170), Ley 20.903 y Consejo de Profesores (con exencion opcional).")
+    dibujar_marca_agua_pdf(pdf, logo_path, page_w=210.0, page_h=297.0, ancho_mm=92.0, opacidad=0.065)
 
     # --- PÁGINA 2: GRILLA, VERSIONES Y COMPARTIR ---
     pdf.add_page()
@@ -83,6 +86,7 @@ def generar_guia_rapida_pdf() -> bytes:
     dibujar_item("Comparador de versiones", "Dentro de Versiones y Perfiles -> 'Comparar 2 Versiones' puedes ver exactamente que clases se agregaron, movieron o cambiaron entre dos versiones.")
     dibujar_item("Exportar PDF y Excel", "El boton 'PDF' descarga hojas A4 horizontales listas para imprimir y pegar en sala o entregar a docentes. 'Exportar Excel' genera el libro multi-pestana oficial.")
     dibujar_item("Respaldo completo y actualizaciones", "En Utilidades -> 'Respaldo BD e Importar Excel' puedes descargar o restaurar horarios.db en 1 clic. El boton 'Actualizar' descarga mejoras desde GitHub sin tocar nunca tus datos locales.")
+    dibujar_marca_agua_pdf(pdf, logo_path, page_w=210.0, page_h=297.0, ancho_mm=92.0, opacidad=0.065)
 
     raw = pdf.output()
     return bytes(raw) if isinstance(raw, (bytes, bytearray)) else raw.encode("latin-1")

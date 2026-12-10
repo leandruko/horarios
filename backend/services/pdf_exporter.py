@@ -4,12 +4,15 @@ Generador nativo de PDF listo para imprimir (1 página A4 horizontal por Curso o
 usando `fpdf2` (100% Python puro, compatible con PyInstaller `.exe` offline).
 """
 
+import io
 import os
 import sys
 from datetime import datetime
+from functools import lru_cache
 from typing import List, Optional, Dict, Tuple
 from sqlalchemy.orm import Session, joinedload
 from fpdf import FPDF
+from PIL import Image as PILImage
 
 import models
 from services.solver import (
@@ -46,24 +49,70 @@ def _limpiar_texto_pdf(texto: str) -> str:
 
 
 def _buscar_logo() -> Optional[str]:
-    candidatos = []
+    nombres = ("logocolor.png", "Logo.png", "logo.jpg")
+    directorios = []
     if getattr(sys, "frozen", False):
         exe_dir = os.path.dirname(sys.executable)
         meipass = getattr(sys, "_MEIPASS", exe_dir)
-        candidatos.extend([
-            os.path.join(exe_dir, "static", "Logo.png"),
-            os.path.join(meipass, "static", "Logo.png"),
+        directorios.extend([
+            os.path.join(exe_dir, "static"),
+            os.path.join(meipass, "static"),
         ])
     base_backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     root_dir = os.path.dirname(base_backend)
-    candidatos.extend([
-        os.path.join(base_backend, "static", "Logo.png"),
-        os.path.join(root_dir, "frontend", "public", "Logo.png"),
+    directorios.extend([
+        os.path.join(base_backend, "static"),
+        os.path.join(root_dir, "frontend", "public"),
     ])
-    for path in candidatos:
-        if os.path.exists(path):
-            return path
+    for nombre in nombres:
+        for d in directorios:
+            path = os.path.join(d, nombre)
+            if os.path.exists(path):
+                return path
     return None
+
+
+@lru_cache(maxsize=8)
+def _generar_watermark_png_bytes(logo_path: str, opacidad: float = 0.085) -> Tuple[bytes, float]:
+    """
+    Genera y cachea en memoria una versión translúcida de `logocolor.png` para usar
+    como marca de agua limpia y compatible con cualquier visor/impresora PDF.
+    Retorna (png_bytes, ratio_alto_sobre_ancho).
+    """
+    with PILImage.open(logo_path) as im:
+        rgba = im.convert("RGBA")
+        # Redimensionar suavemente para mantener peso liviano y máxima nitidez
+        max_dim = 560
+        if max(rgba.size) > max_dim:
+            rgba.thumbnail((max_dim, max_dim), PILImage.LANCZOS)
+        r, g, b, a = rgba.split()
+        a = a.point(lambda px: int(px * opacidad))
+        watermark = PILImage.merge("RGBA", (r, g, b, a))
+        w, h = watermark.size
+        buf = io.BytesIO()
+        watermark.save(buf, format="PNG")
+        return buf.getvalue(), (h / float(w or 1))
+
+
+def dibujar_marca_agua_pdf(
+    pdf: FPDF,
+    logo_path: Optional[str],
+    page_w: float,
+    page_h: float,
+    ancho_mm: float = 88.0,
+    opacidad: float = 0.085,
+) -> None:
+    """Dibuja la marca de agua del logo centrada y translúcida sobre la página actual."""
+    if not logo_path or not os.path.exists(logo_path):
+        return
+    try:
+        wm_bytes, ratio = _generar_watermark_png_bytes(logo_path, opacidad)
+        alto_mm = ancho_mm * ratio
+        x = (page_w - ancho_mm) / 2.0
+        y = (page_h - alto_mm) / 2.0 + 7.0
+        pdf.image(io.BytesIO(wm_bytes), x=x, y=y, w=ancho_mm, h=alto_mm)
+    except Exception:
+        pass
 
 
 def _orden_curso_escolar(curso) -> Tuple[int, str]:
@@ -160,7 +209,10 @@ class HorarioPDFExporter:
         x_texto = margen_x + 4
         if logo_path:
             try:
-                pdf.image(logo_path, x=margen_x + 3, y=y_top + 2, h=13)
+                # Fondo blanco limpio para que logocolor.png destaque sobre la barra oscura
+                pdf.set_fill_color(255, 255, 255)
+                pdf.rect(margen_x + 2.5, y_top + 1.5, 13.5, 14, "F")
+                pdf.image(logo_path, x=margen_x + 3.6, y=y_top + 2.2, h=12.6)
                 x_texto = margen_x + 19
             except Exception:
                 pass
@@ -277,6 +329,9 @@ class HorarioPDFExporter:
         pdf.set_font("Helvetica", "I", 7.5)
         pdf.set_text_color(100, 116, 139)
         pdf.cell(277, 5, _limpiar_texto_pdf(pie_texto), align="L")
+
+        # Marca de agua translúcida centrada con logocolor.png
+        dibujar_marca_agua_pdf(pdf, _buscar_logo(), page_w=297.0, page_h=210.0, ancho_mm=84.0, opacidad=0.085)
 
     def _color_actividad(self, tipo: str) -> Tuple[int, int, int]:
         colores = {

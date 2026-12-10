@@ -93,6 +93,7 @@ if exist "%~dp0backend\horarios.db" (
     --hidden-import "sqlalchemy.dialects.sqlite" ^
     --hidden-import "openpyxl" ^
     --hidden-import "fpdf" ^
+    --hidden-import "PIL.Image" ^
     --hidden-import "main" ^
     --hidden-import "database" ^
     --hidden-import "models" ^

@@ -18,6 +18,9 @@ from sqlalchemy.orm import Session, joinedload
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.drawing.image import Image as XLImage
+from PIL import Image as PILImage
+from services.pdf_exporter import _buscar_logo
 
 from models import (
     Profesor,
@@ -210,6 +213,25 @@ class ExcelExportService:
         # 5. Pestaña: Planes MINEDUC & PIE
         ws5 = wb.create_sheet(title="Planes MINEDUC & PIE")
         self._construir_planes_y_pie(ws5, cursos, horarios, bandas, grupos_colab)
+
+        # Insertar logocolor.png en la cabecera institucional de cada hoja del libro Excel
+        logo_path = _buscar_logo()
+        if logo_path:
+            try:
+                with PILImage.open(logo_path) as im_orig:
+                    rgba = im_orig.convert("RGBA")
+                    rgba.thumbnail((120, 120), PILImage.LANCZOS)
+                    logo_buf_bytes = io.BytesIO()
+                    rgba.save(logo_buf_bytes, format="PNG")
+                    raw_logo_png = logo_buf_bytes.getvalue()
+                for ws_hoja in (ws1, ws2, ws3, ws4, ws5):
+                    xl_img = XLImage(io.BytesIO(raw_logo_png))
+                    xl_img.height = 44
+                    xl_img.width = int(44 * (rgba.size[0] / float(rgba.size[1] or 1)))
+                    ws_hoja.add_image(xl_img, "A1")
+                    ws_hoja.row_dimensions[1].height = max(ws_hoja.row_dimensions[1].height or 28, 34)
+            except Exception:
+                pass
 
         output = io.BytesIO()
         wb.save(output)
