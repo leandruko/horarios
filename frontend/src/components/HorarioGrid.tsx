@@ -2521,7 +2521,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
           {/* Acciones Principales Limpias con Deshacer/Rehacer, Candados y Pre-chequeo */}
           <div className="flex flex-wrap items-center gap-2">
             {/* Deshacer / Rehacer (Ctrl+Z / Ctrl+Y) */}
-            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div data-tour="grilla-undo" className="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden">
               <button
                 type="button"
                 onClick={handleDeshacer}
@@ -2564,6 +2564,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
             <button
               type="button"
+              data-tour="grilla-prechequeo"
               onClick={() => setMostrarModalPrechequeo(true)}
               className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-xl border border-sky-200 transition-all cursor-pointer"
               title="Revisar jornadas, disponibilidad docente, PIE, electivos y candados antes de generar"
@@ -2583,7 +2584,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             </button>
 
             {/* Menú Desplegable: Exportar PDF */}
-            <div className="relative">
+            <div data-tour="grilla-pdf" className="relative">
               <button
                 type="button"
                 disabled={descargandoPdf || !data?.horarios || data.horarios.length === 0}
@@ -2661,7 +2662,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
             {/* Menú Desplegable: Regenerar */}
             {(onGenerarHorario || onGenerarHorarioProfundo) && (
-              <div className="relative">
+              <div data-tour="grilla-regenerar" className="relative">
                 <button
                   type="button"
                   disabled={isLoading}
@@ -2719,7 +2720,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
             )}
 
             {/* Menú Desplegable: Herramientas Tácticas */}
-            <div className="relative">
+            <div data-tour="grilla-herramientas" className="relative">
               <button
                 type="button"
                 onClick={() => {
@@ -2819,7 +2820,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
 
         {/* Fila 2: Selector de Modo de Vista + Resumen en 1 Línea + Toggle Filtros Extra */}
         <div className="pt-3 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 gap-1 w-fit">
+          <div data-tour="grilla-vistas" className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 gap-1 w-fit">
             <button
               type="button"
               onClick={() => cambiarModoVista('curso')}
@@ -3309,7 +3310,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         </div>
       ) : (
       /* Tabla Visual Matricial de Horarios */
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+      <div data-tour="grilla-tabla" className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left min-w-[950px]">
             {/* Días en Columnas */}

@@ -11,3 +11,76 @@ body {
   color: var(--foreground);
   background-color: var(--background);
 }
+
+/* Estilos personalizados para el Tour Interactivo (driver.js) */
+.driver-popover.alafken-tour-popover {
+  background-color: #ffffff;
+  color: #0f172a;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.35);
+  padding: 18px 20px;
+  max-width: 360px;
+  font-family: inherit;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-title {
+  font-size: 15px;
+  font-weight: 800;
+  color: #0f172a;
+  margin-bottom: 6px;
+  line-height: 1.3;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-description {
+  font-size: 12.5px;
+  color: #475569;
+  line-height: 1.55;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-progress-text {
+  font-size: 11px;
+  font-weight: 700;
+  color: #6366f1;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-footer {
+  margin-top: 14px;
+  gap: 6px;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-next-btn {
+  background-color: #4f46e5;
+  color: #ffffff;
+  border: none;
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  text-shadow: none;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-next-btn:hover {
+  background-color: #4338ca;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-prev-btn {
+  background-color: #f1f5f9;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  text-shadow: none;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-close-btn {
+  color: #94a3b8;
+  width: 28px;
+  height: 28px;
+}
+
+.driver-popover.alafken-tour-popover .driver-popover-close-btn:hover {
+  color: #0f172a;
+}

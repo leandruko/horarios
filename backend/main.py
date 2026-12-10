@@ -37,6 +37,7 @@ from services.pdf_exporter import HorarioPDFExporter
 from services import excel_importer
 from services import versioning as versioning_service
 from services import precarga_basica as precarga_service
+from services import guia_pdf as guia_pdf_service
 from services.recommendations import RecommendationsService
 from services import updater as updater_service
 
@@ -3398,6 +3399,26 @@ def descargar_plantilla_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get(
+    "/sistema/guia-pdf",
+    tags=["Sistema"],
+    summary="Descarga la Guía Rápida de Uso en formato PDF (2 páginas A4)",
+)
+def descargar_guia_rapida_pdf():
+    try:
+        pdf_bytes = guia_pdf_service.generar_guia_rapida_pdf()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"No se pudo generar la guía PDF: {exc}")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="Guia_Rapida_Horarios_ALafken.pdf"',
             "Cache-Control": "no-store",
         },
     )

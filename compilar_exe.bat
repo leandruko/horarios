@@ -104,6 +104,7 @@ if exist "%~dp0backend\horarios.db" (
     --hidden-import "services.pdf_exporter" ^
     --hidden-import "services.versioning" ^
     --hidden-import "services.precarga_basica" ^
+    --hidden-import "services.guia_pdf" ^
     --hidden-import "services.recommendations" ^
     --hidden-import "services.updater" ^
     --exclude-module "torch" ^

@@ -1444,7 +1444,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
 
       {/* Sub-selector limpio para el Paso 5 (Electivos y Trabajo Colaborativo PIE) */}
       {tabActiva === 'especiales' && (
-        <div className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+        <div data-tour="especiales-tabs" className="bg-white rounded-2xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setSubEspecial('electivos')}
@@ -1485,7 +1485,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       {tabActiva === 'cargas' && (
         <div className="space-y-5">
           {/* Selector Visual de Avance por Curso (clic filtra y pre-selecciona el curso en el formulario) */}
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+          <div data-tour="cargas-avance" className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
@@ -1583,7 +1583,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
+          <div data-tour="cargas-form" className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900">Nueva Carga de Materia</h3>
               <p className="text-xs text-slate-500">
@@ -1766,7 +1766,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           </div>
 
           {/* Tabla de Cargas */}
-          <div className="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+          <div data-tour="cargas-lista" className="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
             <div className="p-4 border-b border-slate-200 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
@@ -2091,7 +2091,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       {/* ============================================================== */}
       {tabActiva === 'especiales' && subEspecial === 'electivos' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
+          <div data-tour="electivos-form" className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
             <div>
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -2156,7 +2156,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 </div>
               </div>
 
-              <div>
+              <div data-tour="electivos-distribucion">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Distribución en Días (Bloques seguidos por sesión)
                 </label>
@@ -2293,7 +2293,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           </div>
 
           {/* Listado de Bandas */}
-          <div className="lg:col-span-2 space-y-4">
+          <div data-tour="electivos-lista" className="lg:col-span-2 space-y-4">
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
               <h3 className="font-bold text-slate-900 text-sm">
                 Bandas de Electivos Configuradas ({bandas.length})
@@ -2654,7 +2654,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       {/* ============================================================== */}
       {tabActiva === 'profesores' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
+          <div data-tour="docentes-form" className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900">Nuevo Docente</h3>
               <p className="text-xs text-slate-500">
@@ -2741,7 +2741,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 </span>
               </div>
 
-              <label className="flex items-start gap-2.5 cursor-pointer bg-indigo-50/80 border border-indigo-200/90 p-2.5 rounded-xl text-xs font-semibold text-slate-800">
+              <label data-tour="docentes-consejo" className="flex items-start gap-2.5 cursor-pointer bg-indigo-50/80 border border-indigo-200/90 p-2.5 rounded-xl text-xs font-semibold text-slate-800">
                 <input
                   type="checkbox"
                   checked={nuevoProfAsisteConsejo}
@@ -2757,7 +2757,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               </label>
 
               {/* Acordeón colapsable de Ajustes Avanzados */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
+              <div data-tour="docentes-avanzado" className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
                 <button
                   type="button"
                   onClick={() => setMostrarAvanzadoProf((prev) => !prev)}
@@ -2873,7 +2873,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
           </div>
 
           {/* Fichas de Desglose Contractual en Tiempo Real */}
-          <div className="lg:col-span-2 space-y-4">
+          <div data-tour="docentes-lista" className="lg:col-span-2 space-y-4">
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
@@ -2887,6 +2887,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    data-tour="docentes-autorellenar"
                     onClick={handleAutoRellenarTodos}
                     disabled={cargandoDatos}
                     className="px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition whitespace-nowrap"
@@ -3451,7 +3452,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     {/* ============================================================== */}
                     {tabActiva === 'cursos' && (
                       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
+                        <div data-tour="cursos-form" className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
                           <h3 className="text-base font-bold text-slate-900 mb-1">Nuevo Curso</h3>
                           <p className="text-xs text-slate-500 mb-4">
                             Registra niveles para Parvularia (Kínder/Pre-Kínder), Básica, Media y Jornada Vespertina (EPJA).
@@ -3511,7 +3512,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                           </form>
                         </div>
 
-                        <div className="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                        <div data-tour="cursos-lista" className="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
                           <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                             <h3 className="font-bold text-slate-900 text-sm">
                               Cursos Registrados ({cursosFiltrados.length} de {cursos.length})
@@ -3679,7 +3680,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                     {/* ============================================================== */}
                     {tabActiva === 'materias' && (
                       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
+                        <div data-tour="materias-form" className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 h-fit">
                           <h3 className="text-base font-bold text-slate-900 mb-1">Nueva Asignatura</h3>
                           <p className="text-xs text-slate-500 mb-4">Añade materias al catálogo institucional.</p>
                           <form onSubmit={handleCrearMateria} className="space-y-4">
@@ -3720,7 +3721,7 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                           </form>
                         </div>
 
-                        <div className="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                        <div data-tour="materias-lista" className="lg:col-span-2 bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
                           <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                             <h3 className="font-bold text-slate-900 text-sm">
                               Catálogo Institucional ({materiasFiltradas.length} de {materias.length})

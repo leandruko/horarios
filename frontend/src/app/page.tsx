@@ -24,6 +24,8 @@ import {
   ChevronDown,
   AlertTriangle,
   Database,
+  HelpCircle,
+  PlayCircle,
 } from 'lucide-react';
 import HorarioGrid from '../components/HorarioGrid';
 import DashboardGestion, { PasoFlujo, ResumenConfigSidebar } from '../components/DashboardGestion';
@@ -34,8 +36,15 @@ import { CentroRecomendaciones } from '../components/CentroRecomendaciones';
 import ModalActualizacion from '../components/ModalActualizacion';
 import ModalRespaldoYDatos from '../components/ModalRespaldoYDatos';
 import ModalPrecargaBasica from '../components/ModalPrecargaBasica';
+import CentroAyudaModal from '../components/CentroAyudaModal';
 import ConfirmModal from '../components/ConfirmModal';
 import { GenerarHorarioResponse } from '../types/horario';
+import {
+  iniciarTourCompleto,
+  iniciarTourGrilla,
+  iniciarTourSeccion,
+  debeMostrarTourPrimeraVez,
+} from '../utils/tourDriver';
 
 // En local usa el proxy relativo /api-backend si no está definido NEXT_PUBLIC_API_BASE
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '/api-backend';
@@ -191,6 +200,20 @@ export default function Home() {
   const [mostrarActualizacion, setMostrarActualizacion] = useState<boolean>(false);
   const [mostrarRespaldoDatos, setMostrarRespaldoDatos] = useState<boolean>(false);
   const [mostrarPrecargaBasica, setMostrarPrecargaBasica] = useState<boolean>(false);
+  const [mostrarAyuda, setMostrarAyuda] = useState<boolean>(false);
+
+  // Lanzar el tour interactivo con foco real (driver.js) automáticamente la primera vez en un PC nuevo
+  useEffect(() => {
+    if (!debeMostrarTourPrimeraVez()) return;
+    const timer = window.setTimeout(() => {
+      iniciarTourCompleto({
+        expandirSidebar: () => setSidebarColapsado(false),
+        irAGrilla: () => navegarA('grilla'),
+      });
+    }, 850);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [hayUpdateDisponible, setHayUpdateDisponible] = useState<boolean>(false);
   const [mostrarUtilidades, setMostrarUtilidades] = useState<boolean>(false);
   const [confirmDemoAbierto, setConfirmDemoAbierto] = useState<boolean>(false);
@@ -557,7 +580,7 @@ export default function Home() {
       </div>
 
       {/* Lista de Navegación por Grupos */}
-      <nav aria-label="Menú lateral" className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5">
+      <nav data-tour="sidebar-nav" aria-label="Menú lateral" className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5">
         {gruposOrden.map((grupo) => {
           const itemsGrupo = CATALOGO_SECCIONES.filter((s) => s.grupo === grupo);
           return (
@@ -650,8 +673,22 @@ export default function Home() {
         })}
       </nav>
 
-      {/* Pie fijo del Sidebar: Actualizaciones y Utilidades */}
+      {/* Pie fijo del Sidebar: Guía, Actualizaciones y Utilidades */}
       <div className="p-2.5 border-t border-slate-200 space-y-1.5 shrink-0 bg-slate-50/70">
+        <button
+          type="button"
+          onClick={() => setMostrarAyuda(true)}
+          title="Guía rápida paso a paso, trucos de la grilla, FAQ y PDF descargable"
+          className={`w-full flex items-center ${
+            compacto ? 'justify-center px-2 py-2' : 'justify-between px-3 py-2'
+          } rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 transition-all cursor-pointer`}
+        >
+          <span className="flex items-center gap-2">
+            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+            {!compacto && <span>Guía y Ayuda</span>}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={() => setMostrarActualizacion(true)}
@@ -676,6 +713,7 @@ export default function Home() {
         <div className="relative">
           <button
             type="button"
+            data-tour="btn-utilidades"
             onClick={() => setMostrarUtilidades((prev) => !prev)}
             title="Utilidades (Llenar Horas JEC / Cargar Demo)"
             className={`w-full flex items-center ${
@@ -852,6 +890,26 @@ export default function Home() {
 
           {/* Acción Contextual Única a la Derecha */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-tour="btn-tour-seccion"
+              onClick={() => iniciarTourSeccion(seccion)}
+              title={`Iniciar recorrido interactivo de "${metaActual.tituloCorto}"`}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl transition-all cursor-pointer whitespace-nowrap"
+            >
+              <PlayCircle className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="hidden sm:inline">Tour</span>
+            </button>
+            <button
+              type="button"
+              data-tour="btn-ayuda-top"
+              onClick={() => setMostrarAyuda(true)}
+              title="Abrir Guía Rápida y Centro de Ayuda"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl transition-all cursor-pointer whitespace-nowrap"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="hidden md:inline">¿Cómo funciona?</span>
+            </button>
             {seccion !== 'generar' && seccion !== 'grilla' && (
               <button
                 type="button"
@@ -976,6 +1034,45 @@ export default function Home() {
           await fetchHorarios();
           window.location.reload();
         }}
+      />
+
+      {/* Centro de Ayuda y Guía Visual Interactiva */}
+      <CentroAyudaModal
+        isOpen={mostrarAyuda}
+        onClose={() => setMostrarAyuda(false)}
+        apiBaseUrl={API_BASE}
+        resumen={{
+          cursos: resumenSidebar?.cursos ?? 0,
+          materias: resumenSidebar?.materias ?? 0,
+          profesores: resumenSidebar?.profesores ?? 0,
+          cargas: resumenSidebar?.cargas ?? 0,
+          bloquesHorario: data?.total_bloques_programados ?? 0,
+        }}
+        onNavegarSeccion={(sec) => {
+          const mapa: Record<string, SeccionShell> = {
+            cursos: 'cursos',
+            materias: 'materias',
+            profesores: 'profesores',
+            docentes: 'profesores',
+            cargas: 'cargas',
+            especiales: 'especiales',
+            electivos: 'especiales',
+            generar: 'generar',
+            grilla: 'grilla',
+          };
+          navegarA(mapa[sec] || 'grilla');
+        }}
+        onAbrirPrecarga={() => setMostrarPrecargaBasica(true)}
+        onAbrirTour={() =>
+          iniciarTourCompleto({
+            expandirSidebar: () => setSidebarColapsado(false),
+            irAGrilla: () => navegarA('grilla'),
+          })
+        }
+        onAbrirTourGrilla={() => iniciarTourGrilla(() => navegarA('grilla'))}
+        onAbrirTourSeccion={(sec) =>
+          iniciarTourSeccion(sec, (dest) => navegarA(dest as SeccionShell))
+        }
       />
 
       {/* Modal de Confirmación para Cargar Demo */}
