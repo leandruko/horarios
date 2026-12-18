@@ -38,6 +38,7 @@ from services import excel_importer
 from services import versioning as versioning_service
 from services import precarga_basica as precarga_service
 from services import guia_pdf as guia_pdf_service
+from services import cloud_sync as cloud_sync_service
 from services.recommendations import RecommendationsService
 from services import updater as updater_service
 
@@ -3245,6 +3246,49 @@ def aplicar_actualizacion_sistema(payload: Optional[Dict[str, Any]] = None):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@app.middleware("http")
+async def sync_revision_middleware(request, call_next):
+    """
+    Incrementa automáticamente `sync_estado.revision` cada vez que un usuario realiza
+    un cambio exitoso (POST/PUT/PATCH/DELETE), permitiendo que otro PC conectado a
+    la misma nube Supabase refresque la pantalla automáticamente en segundos.
+    """
+    response = await call_next(request)
+    try:
+        metodo = request.method.upper()
+        ruta = request.url.path or ""
+        if (
+            metodo in ("POST", "PUT", "PATCH", "DELETE")
+            and 200 <= response.status_code < 300
+            and not ruta.startswith("/sistema/nube")
+            and not ruta.startswith("/sistema/verificar")
+            and not ruta.startswith("/sistema/aplicar")
+        ):
+            autor = request.headers.get("x-usuario-nombre") or None
+            etiquetas = [
+                ("/horarios/mover-bloque", "Movió un bloque en la grilla"),
+                ("/horarios/intercambiar-bloques", "Intercambió dos bloques"),
+                ("/fijar", "Cambió candado de bloque"),
+                ("/horarios/desfijar-todos", "Quitó todos los candados"),
+                ("/generar-horario", "Generó un nuevo horario"),
+                ("/perfiles-horario", "Actualizó versiones del horario"),
+                ("/profesores", "Modificó docentes"),
+                ("/cursos", "Modificó cursos"),
+                ("/materias", "Modificó asignaturas"),
+                ("/cargas-academicas", "Modificó cargas horarias"),
+                ("/bandas-electivas", "Modificó electivos"),
+                ("/grupos-colaborativos", "Modificó grupos colaborativos"),
+                ("/salas", "Modificó salas compartidas"),
+                ("/sistema/precarga-basica", "Ejecutó precarga básica"),
+                ("/sistema/importar-excel", "Importó datos desde Excel"),
+            ]
+            resumen = next((txt for pref, txt in etiquetas if pref in ruta), f"Actualizó {ruta}")
+            cloud_sync_service.incrementar_revision(resumen=resumen, autor=autor)
+    except Exception:
+        pass
+    return response
+
+
 # =============================================================================
 # FASE 3: EXPORTACIÓN PDF, RESPALDO/RESTAURACIÓN BD E IMPORTACIÓN MASIVA EXCEL
 # =============================================================================
@@ -3285,6 +3329,16 @@ def exportar_horario_pdf(
     summary="Descarga una copia de seguridad inmediata de horarios.db",
 )
 def descargar_respaldo_bd():
+    import database as db_mod
+    if db_mod.es_postgresql():
+        # Si está en Modo Nube, sincroniza primero una copia local fresca desde Supabase
+        try:
+            cloud_sync_service.respaldar_nube_a_sqlite_local()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"No se pudo generar copia SQLite desde la nube Supabase: {exc}",
+            )
     rutas = updater_service.obtener_rutas_sistema()
     db_path = rutas["db_path"]
     if not os.path.exists(db_path):
@@ -3305,6 +3359,15 @@ def descargar_respaldo_bd():
     summary="Restaura horarios.db desde un respaldo validando integridad SQLite y creando copia previa automática",
 )
 def restaurar_respaldo_bd(payload: Dict[str, Any]):
+    import database as db_mod
+    if db_mod.es_postgresql():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Actualmente estás conectado a la Nube (Supabase). "
+                "Para reemplazar la nube desde un respaldo .db, desconéctate primero a Modo Local, restaura tu archivo .db y luego usa 'Subir mi horarios.db a Supabase' en Sincronización Nube."
+            ),
+        )
     contenido_b64 = (payload or {}).get("contenido_base64")
     if not contenido_b64 or not isinstance(contenido_b64, str):
         raise HTTPException(status_code=400, detail="Falta el contenido del archivo .db para restaurar.")
@@ -3363,9 +3426,9 @@ def restaurar_respaldo_bd(payload: Dict[str, Any]):
             shutil.copy2(db_path, os.path.join(backups_dir, respaldo_previo))
 
         # Cerrar conexiones activas y sustituir horarios.db
-        engine.dispose()
+        db_mod.engine.dispose()
         shutil.copy2(tmp_db, db_path)
-        Base.metadata.create_all(bind=engine)
+        Base.metadata.create_all(bind=db_mod.engine)
         ejecutar_migraciones()
 
         return {
@@ -3402,6 +3465,114 @@ def descargar_plantilla_excel(
             "Cache-Control": "no-store",
         },
     )
+
+
+@app.get(
+    "/sistema/sync-estado",
+    tags=["Sincronización Nube"],
+    summary="Consulta el estado de conexión (SQLite/Supabase) y número de revisión global",
+)
+def obtener_estado_sync_nube(db: Session = Depends(get_db)):
+    return cloud_sync_service.obtener_sync_estado(db=db)
+
+
+@app.post(
+    "/sistema/nube/probar",
+    tags=["Sincronización Nube"],
+    summary="Prueba una conexión PostgreSQL de Supabase sin guardarla aún",
+)
+def probar_conexion_supabase(payload: Dict[str, Any]):
+    raw_url = (payload or {}).get("database_url") or ""
+    try:
+        return cloud_sync_service.probar_conexion_nube(raw_url)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post(
+    "/sistema/nube/migrar",
+    tags=["Sincronización Nube"],
+    summary="Sube todos los datos del horarios.db local hacia la base de datos de Supabase",
+)
+def migrar_local_a_supabase(payload: Dict[str, Any]):
+    raw_url = (payload or {}).get("database_url") or ""
+    reemplazar = bool((payload or {}).get("reemplazar_nube", False))
+    try:
+        return cloud_sync_service.migrar_sqlite_a_nube(raw_url, reemplazar_nube=reemplazar)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.post(
+    "/sistema/nube/conectar",
+    tags=["Sincronización Nube"],
+    summary="Guarda la configuración de Supabase en cloud_config.json y activa el Modo Nube en caliente",
+)
+def conectar_modo_nube(payload: Dict[str, Any]):
+    import database as db_mod
+    raw_url = ((payload or {}).get("database_url") or "").strip()
+    usuario_nombre = ((payload or {}).get("usuario_nombre") or "").strip()
+    if not raw_url:
+        # Permitir reconectar con la URL ya guardada en cloud_config.json
+        cfg = db_mod.leer_cloud_config()
+        raw_url = (cfg.get("database_url") or "").strip()
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="Ingresa la URI de conexión de Supabase (Session Pooler).")
+    try:
+        estado = db_mod.reconectar_bd(raw_url)
+        db_mod.guardar_cloud_config("cloud", raw_url, usuario_nombre)
+        estado["usuario_nombre"] = usuario_nombre
+        return {
+            "status": "SUCCESS",
+            "estado": estado,
+            "message": f"¡Conectado a Supabase ({estado['destino']})! Todos los cambios ahora se sincronizan en vivo.",
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=cloud_sync_service._explicar_error_pg(exc))
+
+
+@app.post(
+    "/sistema/nube/desconectar",
+    tags=["Sincronización Nube"],
+    summary="Vuelve a Modo Local (horarios.db SQLite) conservando la URI guardada para reconectar luego",
+)
+def desconectar_modo_nube(payload: Optional[Dict[str, Any]] = None):
+    import database as db_mod
+    guardar_copia = bool((payload or {}).get("guardar_copia_local", False))
+    copia_msg = ""
+    if guardar_copia and db_mod.es_postgresql():
+        try:
+            res_c = cloud_sync_service.respaldar_nube_a_sqlite_local()
+            copia_msg = " " + res_c.get("message", "")
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"No se pudo copiar la nube a local antes de desconectar: {exc}")
+
+    cfg = db_mod.leer_cloud_config()
+    db_mod.guardar_cloud_config("local", cfg.get("database_url") or "", cfg.get("usuario_nombre") or "")
+    estado = db_mod.reconectar_bd(None)
+    return {
+        "status": "SUCCESS",
+        "estado": estado,
+        "message": f"Modo Local (horarios.db) activado correctamente.{copia_msg}",
+    }
+
+
+@app.post(
+    "/sistema/nube/respaldar-local",
+    tags=["Sincronización Nube"],
+    summary="Guarda una copia offline de los datos de Supabase dentro de horarios.db local",
+)
+def respaldar_nube_a_local():
+    try:
+        return cloud_sync_service.respaldar_nube_a_sqlite_local()
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get(

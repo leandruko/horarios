@@ -30,6 +30,8 @@ ENV/
 horarios.db
 backend/horarios.db
 cursos.md
+cloud_config.json
+backend/cloud_config.json
 # Respaldos locales y registro de versión de actualizaciones
 backend/backups/
 backups/

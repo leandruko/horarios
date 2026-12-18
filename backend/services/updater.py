@@ -35,6 +35,7 @@ EXCLUDED_BASENAMES = {
     ".env",
     ".version_actual.json",
     "cursos.md",
+    "cloud_config.json",
 }
 EXCLUDED_EXTENSIONS = (".db", ".sqlite", ".sqlite3", ".db-journal", ".db-wal", ".db-shm")
 EXCLUDED_DIRS = {"backups", "__pycache__", "venv", ".venv", "node_modules", ".git", ".next", "dist_exe", "build_exe"}

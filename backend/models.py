@@ -267,3 +267,17 @@ class SalaCompartida(Base):
     nombre = Column(String(120), nullable=False, unique=True)
     capacidad_simultanea = Column(Integer, nullable=False, default=1)
     activa = Column(Boolean, default=True)
+
+
+class SyncEstado(Base):
+    """
+    Registro de revisión global para sincronización en vivo entre múltiples PCs
+    conectados a la misma base de datos PostgreSQL en Supabase.
+    """
+    __tablename__ = "sync_estado"
+
+    id = Column(Integer, primary_key=True)
+    revision = Column(Integer, nullable=False, default=1)
+    ultimo_cambio_en = Column(DateTime, default=datetime.utcnow)
+    ultimo_autor = Column(String(80), nullable=True, default="Sistema")
+    ultimo_resumen = Column(String(200), nullable=True, default="Estado inicial")

@@ -91,6 +91,9 @@ if exist "%~dp0backend\horarios.db" (
     --hidden-import "certifi" ^
     --hidden-import "sqlalchemy.sql.default_comparator" ^
     --hidden-import "sqlalchemy.dialects.sqlite" ^
+    --hidden-import "sqlalchemy.dialects.postgresql" ^
+    --hidden-import "sqlalchemy.dialects.postgresql.psycopg2" ^
+    --hidden-import "psycopg2" ^
     --hidden-import "openpyxl" ^
     --hidden-import "fpdf" ^
     --hidden-import "PIL.Image" ^
@@ -106,6 +109,7 @@ if exist "%~dp0backend\horarios.db" (
     --hidden-import "services.versioning" ^
     --hidden-import "services.precarga_basica" ^
     --hidden-import "services.guia_pdf" ^
+    --hidden-import "services.cloud_sync" ^
     --hidden-import "services.recommendations" ^
     --hidden-import "services.updater" ^
     --exclude-module "torch" ^

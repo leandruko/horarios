@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import toast, { Toaster } from 'react-hot-toast';
 import {
   School,
@@ -26,6 +26,8 @@ import {
   Database,
   HelpCircle,
   PlayCircle,
+  Cloud,
+  CloudOff,
 } from 'lucide-react';
 import HorarioGrid from '../components/HorarioGrid';
 import DashboardGestion, { PasoFlujo, ResumenConfigSidebar } from '../components/DashboardGestion';
@@ -36,6 +38,7 @@ import { CentroRecomendaciones } from '../components/CentroRecomendaciones';
 import ModalActualizacion from '../components/ModalActualizacion';
 import ModalRespaldoYDatos from '../components/ModalRespaldoYDatos';
 import ModalPrecargaBasica from '../components/ModalPrecargaBasica';
+import ModalSincronizacionNube, { SyncEstadoInfo } from '../components/ModalSincronizacionNube';
 import CentroAyudaModal from '../components/CentroAyudaModal';
 import ConfirmModal from '../components/ConfirmModal';
 import { GenerarHorarioResponse } from '../types/horario';
@@ -200,7 +203,11 @@ export default function Home() {
   const [mostrarActualizacion, setMostrarActualizacion] = useState<boolean>(false);
   const [mostrarRespaldoDatos, setMostrarRespaldoDatos] = useState<boolean>(false);
   const [mostrarPrecargaBasica, setMostrarPrecargaBasica] = useState<boolean>(false);
+  const [mostrarSincronizacionNube, setMostrarSincronizacionNube] = useState<boolean>(false);
   const [mostrarAyuda, setMostrarAyuda] = useState<boolean>(false);
+  const [syncEstado, setSyncEstado] = useState<SyncEstadoInfo | null>(null);
+  const [syncVersionKey, setSyncVersionKey] = useState<number>(0);
+  const ultimaRevisionRef = useRef<number | null>(null);
 
   // Lanzar el tour interactivo con foco real (driver.js) automáticamente la primera vez en un PC nuevo
   useEffect(() => {
@@ -287,6 +294,76 @@ export default function Home() {
   useEffect(() => {
     fetchHorarios();
   }, [fetchHorarios]);
+
+  // Estado inicial de conexión (Local SQLite vs Nube Supabase)
+  useEffect(() => {
+    fetch(`${API_BASE}/sistema/sync-estado`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((st: SyncEstadoInfo | null) => {
+        if (st) {
+          setSyncEstado(st);
+          ultimaRevisionRef.current = st.revision;
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Auto-sincronización en vivo cada 6 segundos cuando está conectado a Supabase
+  useEffect(() => {
+    if (!syncEstado?.conectado_nube) return;
+    let cancelado = false;
+
+    const revisarCambiosNube = async () => {
+      if (cancelado || (typeof document !== 'undefined' && document.hidden)) return;
+      try {
+        const res = await fetch(`${API_BASE}/sistema/sync-estado`, { cache: 'no-store' });
+        if (!res.ok || cancelado) return;
+        const nuevo: SyncEstadoInfo = await res.json();
+        const revPrev = ultimaRevisionRef.current;
+
+        if (revPrev !== null && nuevo.revision > revPrev) {
+          ultimaRevisionRef.current = nuevo.revision;
+          setSyncEstado(nuevo);
+
+          // Refrescar horarios y métricas del sidebar en segundo plano
+          fetchHorarios();
+
+          const miNombre = (syncEstado.usuario_nombre || '').trim().toLowerCase();
+          const autorCambio = (nuevo.ultimo_autor || '').trim().toLowerCase();
+          const esOtroUsuario = !miNombre || !autorCambio || miNombre !== autorCambio;
+
+          const activeTag =
+            typeof document !== 'undefined' ? document.activeElement?.tagName?.toUpperCase() : '';
+          const escribiendoEnFormulario =
+            activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+
+          if (!escribiendoEnFormulario) {
+            setSyncVersionKey((k) => k + 1);
+          }
+
+          if (esOtroUsuario) {
+            toast(
+              `Sincronizado: ${nuevo.ultimo_autor || 'Otro PC'} — ${
+                nuevo.ultimo_resumen || 'Actualizó el horario'
+              }`,
+              { icon: '☁️', duration: 3500 }
+            );
+          }
+        } else {
+          ultimaRevisionRef.current = nuevo.revision;
+          setSyncEstado(nuevo);
+        }
+      } catch {
+        // Red temporalmente caída; reintentará en el próximo tick
+      }
+    };
+
+    const timer = window.setInterval(revisarCambiosNube, 6000);
+    return () => {
+      cancelado = true;
+      window.clearInterval(timer);
+    };
+  }, [syncEstado?.conectado_nube, syncEstado?.usuario_nombre, fetchHorarios]);
 
   const handleResumenCambio = useCallback((nuevo: ResumenConfigSidebar) => {
     setResumenSidebar(nuevo);
@@ -738,6 +815,21 @@ export default function Home() {
                 type="button"
                 onClick={() => {
                   setMostrarUtilidades(false);
+                  setMostrarSincronizacionNube(true);
+                }}
+                className="w-full text-left px-3.5 py-2.5 hover:bg-emerald-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
+              >
+                <Cloud className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold text-emerald-900 block">Sincronización Nube (Supabase)</span>
+                  <span className="text-[11px] text-slate-500">Trabaja el mismo horario en vivo entre 2+ PCs.</span>
+                </div>
+              </button>
+              <div className="my-1 border-t border-slate-100" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMostrarUtilidades(false);
                   setMostrarPrecargaBasica(true);
                 }}
                 className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50 text-xs transition-colors flex items-start gap-2.5 cursor-pointer"
@@ -892,6 +984,33 @@ export default function Home() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setMostrarSincronizacionNube(true)}
+              title={
+                syncEstado?.conectado_nube
+                  ? `Conectado en vivo a ${syncEstado.destino} (Rev. #${syncEstado.revision})`
+                  : 'Modo Local (horarios.db). Haz clic para conectar Supabase y sincronizar entre PCs.'
+              }
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl border transition-all cursor-pointer whitespace-nowrap ${
+                syncEstado?.conectado_nube
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+              }`}
+            >
+              {syncEstado?.conectado_nube ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <Cloud className="w-3.5 h-3.5 text-emerald-600" />
+                  <span className="hidden md:inline">Nube En Vivo</span>
+                </>
+              ) : (
+                <>
+                  <CloudOff className="w-3.5 h-3.5 text-slate-500" />
+                  <span className="hidden md:inline">Modo Local</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               data-tour="btn-tour-seccion"
               onClick={() => iniciarTourSeccion(seccion)}
               title={`Iniciar recorrido interactivo de "${metaActual.tituloCorto}"`}
@@ -937,6 +1056,7 @@ export default function Home() {
         <main className="flex-1 pb-12">
           {SECCIONES_DASHBOARD.has(seccion) ? (
             <DashboardGestion
+              key={`dash-${syncVersionKey}`}
               apiBaseUrl={API_BASE}
               modoShell
               seccionActiva={seccion as PasoFlujo}
@@ -952,6 +1072,7 @@ export default function Home() {
           ) : seccion === 'planilla' ? (
             <div className="w-full p-3 md:p-5">
               <DatabaseEditor
+                key={`db-${syncVersionKey}`}
                 apiBaseUrl={API_BASE}
                 onDataChange={fetchHorarios}
                 onGenerarHorario={handleGenerarHorario}
@@ -985,6 +1106,7 @@ export default function Home() {
             />
           ) : seccion === 'ventanas' ? (
             <AuditoriaVentanas
+              key={`vent-${syncVersionKey}`}
               data={data}
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
@@ -992,11 +1114,13 @@ export default function Home() {
             />
           ) : seccion === 'normativa' ? (
             <AuditoriaNormativa
+              key={`norm-${syncVersionKey}`}
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
             />
           ) : (
             <CentroRecomendaciones
+              key={`rec-${syncVersionKey}`}
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
               onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
@@ -1006,6 +1130,22 @@ export default function Home() {
           )}
         </main>
       </div>
+
+      {/* Modal de Sincronización en Vivo con Supabase */}
+      <ModalSincronizacionNube
+        isOpen={mostrarSincronizacionNube}
+        onClose={() => setMostrarSincronizacionNube(false)}
+        apiBaseUrl={API_BASE}
+        syncEstado={syncEstado}
+        onEstadoActualizado={async (nuevoEstado, recargarDatos) => {
+          ultimaRevisionRef.current = nuevoEstado.revision;
+          setSyncEstado(nuevoEstado);
+          if (recargarDatos) {
+            await fetchHorarios();
+            setSyncVersionKey((k) => k + 1);
+          }
+        }}
+      />
 
       {/* Modal de Actualización Segura desde GitHub */}
       <ModalActualizacion

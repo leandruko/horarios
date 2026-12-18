@@ -1,168 +1,290 @@
 """
 database.py
-Configuración de la conexión a la base de datos SQLite utilizando SQLAlchemy ORM.
+Configuración híbrida de base de datos con SQLAlchemy ORM:
+- Modo Local (por defecto): SQLite (`horarios.db` junto al `.exe` o en `backend/`).
+- Modo Nube (Supabase): PostgreSQL compartido mediante `DATABASE_URL` o `cloud_config.json`
+  para que 2 o más usuarios con su `.exe` local trabajen sincronizados en vivo.
 """
 
+import json
 import os
 import sys
 import shutil
-from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Engine
+from urllib.parse import urlparse
+from typing import Dict, Any, Optional
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
-# Configuración de ruta de base de datos SQLite
+# Determinar carpeta base persistente
 if getattr(sys, "frozen", False):
-    # En modo ejecutable (.exe empaquetado con PyInstaller)
     EXE_DIR = os.path.dirname(sys.executable)
-    db_path = os.path.join(EXE_DIR, "horarios.db")
-    # Si la base de datos no existe en la carpeta del ejecutable, copiar la plantilla incluida en el bundle
+    db_path_init = os.path.join(EXE_DIR, "horarios.db")
     bundle_db = os.path.join(getattr(sys, "_MEIPASS", EXE_DIR), "horarios.db")
-    if not os.path.exists(db_path) and os.path.exists(bundle_db):
+    if not os.path.exists(db_path_init) and os.path.exists(bundle_db):
         try:
-            shutil.copy2(bundle_db, db_path)
+            shutil.copy2(bundle_db, db_path_init)
         except Exception as e:
             print("No se pudo copiar plantilla horarios.db:", e)
     BASE_DIR = EXE_DIR
 else:
-    # Modo desarrollo normal
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-SQLALCHEMY_DATABASE_URL = f"sqlite:///{os.path.join(BASE_DIR, 'horarios.db')}"
+LOCAL_DB_PATH = os.path.join(BASE_DIR, "horarios.db")
+LOCAL_SQLITE_URL = f"sqlite:///{LOCAL_DB_PATH}"
+CLOUD_CONFIG_PATH = os.path.join(BASE_DIR, "cloud_config.json")
 
-# connect_args={"check_same_thread": False} es necesario para SQLite en FastAPI (hilos concurrentes)
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False}
-)
 
-# Habilitar claves foráneas y cascadas en SQLite
-@event.listens_for(Engine, "connect")
-def set_sqlite_pragma(dbapi_connection, connection_record):
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.close()
+def normalizar_database_url(raw_url: str) -> str:
+    """Normaliza URIs de Supabase/PostgreSQL para SQLAlchemy + psycopg2 con SSL."""
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg2://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg2://" + url[len("postgresql://"):]
 
-from sqlalchemy import text
+    if url.startswith("postgresql+psycopg2://") and "sslmode=" not in url.lower():
+        if "localhost" not in url.lower() and "127.0.0.1" not in url.lower():
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}sslmode=require"
+    return url
+
+
+def leer_cloud_config() -> Dict[str, Any]:
+    """Lee la configuración local de nube (cloud_config.json, ignorado por git)."""
+    if os.path.exists(CLOUD_CONFIG_PATH):
+        try:
+            with open(CLOUD_CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {"modo": "local", "database_url": "", "usuario_nombre": ""}
+
+
+def guardar_cloud_config(modo: str, database_url: str = "", usuario_nombre: str = "") -> None:
+    payload = {
+        "modo": "cloud" if modo == "cloud" else "local",
+        "database_url": (database_url or "").strip(),
+        "usuario_nombre": (usuario_nombre or "").strip(),
+    }
+    with open(CLOUD_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+def _resolver_url_inicial() -> str:
+    env_url = os.environ.get("DATABASE_URL", "").strip()
+    if env_url:
+        return normalizar_database_url(env_url)
+    cfg = leer_cloud_config()
+    if cfg.get("modo") == "cloud" and cfg.get("database_url"):
+        return normalizar_database_url(cfg["database_url"])
+    return LOCAL_SQLITE_URL
+
+
+def crear_engine_para_url(url: str):
+    """Crea un engine SQLAlchemy optimizado para SQLite o PostgreSQL (Supabase)."""
+    if url.startswith("sqlite"):
+        eng = create_engine(url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(eng, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        return eng
+
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_recycle=280,
+        pool_size=5,
+        max_overflow=5,
+        connect_args={"connect_timeout": 10},
+    )
+
+
+SQLALCHEMY_DATABASE_URL = _resolver_url_inicial()
+
+try:
+    engine = crear_engine_para_url(SQLALCHEMY_DATABASE_URL)
+    # Verificar conectividad si arranca en modo nube; si no hay internet, volver a local sin crashear el .exe
+    if not SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+        with engine.connect() as _test_conn:
+            _test_conn.execute(text("SELECT 1"))
+except Exception as _boot_err:
+    print(f"[AVISO NUBE] No se pudo conectar a PostgreSQL al iniciar ({_boot_err}). Usando SQLite local.")
+    SQLALCHEMY_DATABASE_URL = LOCAL_SQLITE_URL
+    engine = crear_engine_para_url(SQLALCHEMY_DATABASE_URL)
+
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+
+def es_postgresql() -> bool:
+    return not SQLALCHEMY_DATABASE_URL.startswith("sqlite")
+
+
+def enmascarar_url(url: str) -> str:
+    if not url or url.startswith("sqlite"):
+        return "horarios.db (Local)"
+    try:
+        p = urlparse(url.replace("postgresql+psycopg2://", "postgresql://"))
+        host = p.hostname or "supabase"
+        port = f":{p.port}" if p.port else ""
+        dbname = p.path or "/postgres"
+        user = p.username or "postgres"
+        return f"{user}@{host}{port}{dbname}"
+    except Exception:
+        return "PostgreSQL (Supabase)"
+
+
+def obtener_estado_conexion() -> Dict[str, Any]:
+    cfg = leer_cloud_config()
+    return {
+        "modo_bd": "POSTGRESQL" if es_postgresql() else "SQLITE",
+        "conectado_nube": es_postgresql(),
+        "destino": enmascarar_url(SQLALCHEMY_DATABASE_URL),
+        "tiene_config_guardada": bool(cfg.get("database_url")),
+        "usuario_nombre": cfg.get("usuario_nombre") or "",
+        "config_path": CLOUD_CONFIG_PATH,
+    }
+
+
+def reconectar_bd(nueva_url: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Reconfigura dinámicamente `engine` y `SessionLocal` en caliente (SQLite <-> Supabase PostgreSQL)
+    sin necesidad de reiniciar el ejecutable.
+    """
+    global engine, SQLALCHEMY_DATABASE_URL
+
+    destino_url = normalizar_database_url(nueva_url) if nueva_url else LOCAL_SQLITE_URL
+    nuevo_engine = crear_engine_para_url(destino_url)
+
+    # Validar conexión real antes de sustituir el engine activo
+    with nuevo_engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
+
+    antiguo_engine = engine
+    engine = nuevo_engine
+    SQLALCHEMY_DATABASE_URL = destino_url
+    SessionLocal.configure(bind=engine)
+
+    try:
+        antiguo_engine.dispose()
+    except Exception:
+        pass
+
+    Base.metadata.create_all(bind=engine)
+    ejecutar_migraciones()
+    return obtener_estado_conexion()
+
 
 def ejecutar_migraciones():
     """
-    Verifica y añade de forma no destructiva nuevas columnas a tablas SQLite existentes.
+    Verifica y añade de forma no destructiva columnas y catálogos base.
+    100% compatible con SQLite local y PostgreSQL (Supabase).
     """
+    inspector = inspect(engine)
+    tablas_existentes = set(inspector.get_table_names())
+    es_pg = es_postgresql()
+    bool_false = "FALSE" if es_pg else "0"
+    bool_true = "TRUE" if es_pg else "1"
+
+    def _cols(tabla: str) -> set:
+        if tabla not in tablas_existentes:
+            return set()
+        return {c["name"] for c in inspector.get_columns(tabla)}
+
     with engine.connect() as conn:
         try:
-            res = conn.execute(text("PRAGMA table_info(profesores)")).fetchall()
-            cols_prof = [r[1] for r in res]
+            cols_prof = _cols("profesores")
             if cols_prof:
-                if "jornada_laboral" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN jornada_laboral VARCHAR(20) DEFAULT 'COMPLETA'"))
-                if "bloques_no_disponibles" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN bloques_no_disponibles TEXT"))
-                if "minutos_lectivos_manual" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_lectivos_manual INTEGER"))
-                if "minutos_ley_20903" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_ley_20903 INTEGER DEFAULT 240"))
-                if "minutos_coordinacion" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_coordinacion INTEGER DEFAULT 120"))
-                if "minutos_reunion_pie" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_reunion_pie INTEGER DEFAULT 65"))
-                if "minutos_trabajo_pedagogico" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_trabajo_pedagogico INTEGER DEFAULT 155"))
-                if "minutos_colaborativo_pie" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_colaborativo_pie INTEGER DEFAULT 0"))
-                if "minutos_recreo" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN minutos_recreo INTEGER DEFAULT 170"))
-                if "beneficio_epja_ingreso_tardio" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN beneficio_epja_ingreso_tardio BOOLEAN DEFAULT 0"))
-                if "asiste_consejo_profesores" not in cols_prof:
-                    conn.execute(text("ALTER TABLE profesores ADD COLUMN asiste_consejo_profesores BOOLEAN DEFAULT 1"))
-                    # Por requerimiento institucional, Cristian Alegría (14h) está exento de Consejo
-                    conn.execute(text("UPDATE profesores SET asiste_consejo_profesores = 0 WHERE nombre LIKE '%Cristian Alegr%'"))
+                alter_profs = [
+                    ("jornada_laboral", "VARCHAR(20) DEFAULT 'COMPLETA'"),
+                    ("bloques_no_disponibles", "TEXT"),
+                    ("minutos_lectivos_manual", "INTEGER"),
+                    ("minutos_ley_20903", "INTEGER DEFAULT 240"),
+                    ("minutos_coordinacion", "INTEGER DEFAULT 120"),
+                    ("minutos_reunion_pie", "INTEGER DEFAULT 65"),
+                    ("minutos_trabajo_pedagogico", "INTEGER DEFAULT 155"),
+                    ("minutos_colaborativo_pie", "INTEGER DEFAULT 0"),
+                    ("minutos_recreo", "INTEGER DEFAULT 170"),
+                    ("beneficio_epja_ingreso_tardio", f"BOOLEAN DEFAULT {bool_false}"),
+                    ("asiste_consejo_profesores", f"BOOLEAN DEFAULT {bool_true}"),
+                ]
+                for col, ddl in alter_profs:
+                    if col not in cols_prof:
+                        conn.execute(text(f"ALTER TABLE profesores ADD COLUMN {col} {ddl}"))
+                        if col == "asiste_consejo_profesores":
+                            conn.execute(
+                                text(f"UPDATE profesores SET asiste_consejo_profesores = {bool_false} WHERE nombre LIKE '%Cristian Alegr%'")
+                            )
         except Exception as e:
             print("Migracion profesores advertencia:", e)
 
         try:
-            res = conn.execute(text("PRAGMA table_info(cursos)")).fetchall()
-            cols_curso = [r[1] for r in res]
-            if cols_curso:
-                if "jornada" not in cols_curso:
-                    conn.execute(text("ALTER TABLE cursos ADD COLUMN jornada VARCHAR(20) DEFAULT 'COMPLETA'"))
+            cols_curso = _cols("cursos")
+            if cols_curso and "jornada" not in cols_curso:
+                conn.execute(text("ALTER TABLE cursos ADD COLUMN jornada VARCHAR(20) DEFAULT 'COMPLETA'"))
         except Exception as e:
             print("Migracion cursos advertencia:", e)
 
         try:
-            res = conn.execute(text("PRAGMA table_info(horarios_generados)")).fetchall()
-            cols_horario = [r[1] for r in res]
+            cols_horario = _cols("horarios_generados")
             if cols_horario:
                 if "posicion_anterior_dia" not in cols_horario:
                     conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN posicion_anterior_dia VARCHAR(20)"))
                 if "posicion_anterior_bloque" not in cols_horario:
                     conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN posicion_anterior_bloque VARCHAR(50)"))
                 if "bloque_fijo" not in cols_horario:
-                    conn.execute(text("ALTER TABLE horarios_generados ADD COLUMN bloque_fijo BOOLEAN DEFAULT 0"))
+                    conn.execute(text(f"ALTER TABLE horarios_generados ADD COLUMN bloque_fijo BOOLEAN DEFAULT {bool_false}"))
         except Exception as e:
             print("Migracion horarios_generados advertencia:", e)
 
         try:
-            res = conn.execute(text("PRAGMA table_info(bandas_electivas)")).fetchall()
-            cols_banda = [r[1] for r in res]
+            cols_banda = _cols("bandas_electivas")
             if cols_banda and "bloques_por_dia" not in cols_banda:
                 conn.execute(text("ALTER TABLE bandas_electivas ADD COLUMN bloques_por_dia INTEGER DEFAULT 2"))
         except Exception as e:
             print("Migracion bandas_electivas advertencia:", e)
 
         try:
-            cursos_res = conn.execute(text("SELECT nombre FROM cursos")).fetchall()
-            cursos_nombres = [r[0] for r in cursos_res]
-            if "EPJA Nivel 1" not in cursos_nombres:
-                conn.execute(text("INSERT INTO cursos (nombre, nivel, jornada, sala) VALUES ('EPJA Nivel 1', 'EPJA', 'VESPERTINA', 'Sala EPJA 1')"))
-            if "EPJA Nivel 2" not in cursos_nombres:
-                conn.execute(text("INSERT INTO cursos (nombre, nivel, jornada, sala) VALUES ('EPJA Nivel 2', 'EPJA', 'VESPERTINA', 'Sala EPJA 2')"))
-        except Exception as e:
-            print("Migracion cursos EPJA advertencia:", e)
-
-        try:
-            conn.execute(text("""
-                CREATE TABLE IF NOT EXISTS salas_compartidas (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    nombre VARCHAR(120) NOT NULL UNIQUE,
-                    capacidad_simultanea INTEGER NOT NULL DEFAULT 1,
-                    activa BOOLEAN DEFAULT 1
-                )
-            """))
-            existentes = {r[0] for r in conn.execute(text("SELECT nombre FROM salas_compartidas")).fetchall()}
-            salas_default = [
-                ("Gimnasio Techado / Cancha", 1),
-                ("Laboratorio de Ciencias", 1),
-                ("Laboratorio de Informática / Enlaces", 1),
-                ("Sala de Música y Sonido", 1),
-                ("Taller de Artes", 1),
-                ("Biblioteca CRA", 1),
-            ]
-            for nom_s, cap_s in salas_default:
-                if nom_s not in existentes:
-                    conn.execute(
-                        text("INSERT INTO salas_compartidas (nombre, capacidad_simultanea, activa) VALUES (:n, :c, 1)"),
-                        {"n": nom_s, "c": cap_s},
-                    )
+            if "salas_compartidas" in tablas_existentes:
+                existentes = {r[0] for r in conn.execute(text("SELECT nombre FROM salas_compartidas")).fetchall()}
+                salas_default = [
+                    ("Gimnasio Techado / Cancha", 1),
+                    ("Laboratorio de Ciencias", 1),
+                    ("Laboratorio de Informática / Enlaces", 1),
+                    ("Sala de Música y Sonido", 1),
+                    ("Taller de Artes", 1),
+                    ("Biblioteca CRA", 1),
+                ]
+                for nom_s, cap_s in salas_default:
+                    if nom_s not in existentes:
+                        conn.execute(
+                            text(f"INSERT INTO salas_compartidas (nombre, capacidad_simultanea, activa) VALUES (:n, :c, {bool_true})"),
+                            {"n": nom_s, "c": cap_s},
+                        )
         except Exception as e:
             print("Migracion salas_compartidas advertencia:", e)
 
         try:
-            res = conn.execute(text("PRAGMA table_info(perfiles_horario)")).fetchall()
-            cols_perf = [r[1] for r in res]
+            cols_perf = _cols("perfiles_horario")
             if cols_perf:
-                if "codigo_version" not in cols_perf:
-                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN codigo_version VARCHAR(24) DEFAULT 'v1.0'"))
-                if "estado" not in cols_perf:
-                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN estado VARCHAR(30) DEFAULT 'BORRADOR'"))
-                if "notas_cambio" not in cols_perf:
-                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN notas_cambio TEXT"))
-                if "es_automatico" not in cols_perf:
-                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN es_automatico BOOLEAN DEFAULT 0"))
-                if "origen_version" not in cols_perf:
-                    conn.execute(text("ALTER TABLE perfiles_horario ADD COLUMN origen_version VARCHAR(150)"))
-                # Asignar códigos secuenciales a perfiles antiguos que aún no tenían versión
+                for col, ddl in [
+                    ("codigo_version", "VARCHAR(24) DEFAULT 'v1.0'"),
+                    ("estado", "VARCHAR(30) DEFAULT 'BORRADOR'"),
+                    ("notas_cambio", "TEXT"),
+                    ("es_automatico", f"BOOLEAN DEFAULT {bool_false}"),
+                    ("origen_version", "VARCHAR(150)"),
+                ]:
+                    if col not in cols_perf:
+                        conn.execute(text(f"ALTER TABLE perfiles_horario ADD COLUMN {col} {ddl}"))
                 sin_ver = conn.execute(
                     text("SELECT id FROM perfiles_horario WHERE codigo_version IS NULL OR codigo_version = '' ORDER BY fecha_creacion ASC, id ASC")
                 ).fetchall()
@@ -173,11 +295,18 @@ def ejecutar_migraciones():
                     )
         except Exception as e:
             print("Migracion perfiles_horario advertencia:", e)
+
+        try:
+            if "sync_estado" in tablas_existentes:
+                existe_sync = conn.execute(text("SELECT id FROM sync_estado WHERE id = 1")).fetchone()
+                if not existe_sync:
+                    conn.execute(
+                        text("INSERT INTO sync_estado (id, revision, ultimo_autor, ultimo_resumen) VALUES (1, 1, 'Sistema', 'Estado inicial')")
+                    )
+        except Exception as e:
+            print("Migracion sync_estado advertencia:", e)
+
         conn.commit()
-
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
-Base = declarative_base()
 
 
 def get_db():
@@ -190,4 +319,3 @@ def get_db():
         yield db
     finally:
         db.close()
-
