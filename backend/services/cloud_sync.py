@@ -24,6 +24,7 @@ import models
 
 _SYNC_WRITE_LOCK = threading.Lock()
 _HORARIOS_CACHE: Dict[str, Any] = {"url": None, "revision": None, "payload": None}
+_BOOTSTRAP_CACHE: Dict[str, Any] = {"url": None, "revision": None, "payload": None}
 
 # Suscriptores SSE activos: lista de tuplas (asyncio.AbstractEventLoop, asyncio.Queue)
 _SSE_LOCK = threading.Lock()
@@ -131,6 +132,8 @@ def _bucle_listener_pg(url_objetivo: str, stop_event: threading.Event) -> None:
                         "ultimo_cambio_en": payload.get("ultimo_cambio_en"),
                         "ultimo_autor": payload.get("ultimo_autor") or "Otro PC",
                         "ultimo_resumen": payload.get("ultimo_resumen") or "Actualizó el horario",
+                        "entidad": payload.get("entidad") or "todo",
+                        "delta": payload.get("delta"),
                     }
                     publicar_evento_sse(evento)
         except Exception:
@@ -180,6 +183,9 @@ def invalidar_cache_horarios() -> None:
     _HORARIOS_CACHE["url"] = None
     _HORARIOS_CACHE["revision"] = None
     _HORARIOS_CACHE["payload"] = None
+    _BOOTSTRAP_CACHE["url"] = None
+    _BOOTSTRAP_CACHE["revision"] = None
+    _BOOTSTRAP_CACHE["payload"] = None
 
 
 def obtener_cache_horarios(revision: int) -> Optional[Dict[str, Any]]:
@@ -196,6 +202,22 @@ def guardar_cache_horarios(revision: int, payload: Dict[str, Any]) -> None:
     _HORARIOS_CACHE["url"] = database.SQLALCHEMY_DATABASE_URL
     _HORARIOS_CACHE["revision"] = revision
     _HORARIOS_CACHE["payload"] = payload
+
+
+def obtener_cache_bootstrap(revision: int) -> Optional[Dict[str, Any]]:
+    if (
+        _BOOTSTRAP_CACHE["payload"] is not None
+        and _BOOTSTRAP_CACHE["url"] == database.SQLALCHEMY_DATABASE_URL
+        and _BOOTSTRAP_CACHE["revision"] == revision
+    ):
+        return _BOOTSTRAP_CACHE["payload"]
+    return None
+
+
+def guardar_cache_bootstrap(revision: int, payload: Dict[str, Any]) -> None:
+    _BOOTSTRAP_CACHE["url"] = database.SQLALCHEMY_DATABASE_URL
+    _BOOTSTRAP_CACHE["revision"] = revision
+    _BOOTSTRAP_CACHE["payload"] = payload
 
 TABLAS_EN_ORDEN = [
     models.Profesor.__table__,
@@ -488,8 +510,13 @@ def obtener_sync_estado(db: Session) -> Dict[str, Any]:
         }
 
 
-def incrementar_revision(resumen: str, autor: Optional[str] = None) -> Optional[int]:
-    """Incrementa la revisión global en 1 UPDATE atómico y dispara NOTIFY real-time en PostgreSQL."""
+def incrementar_revision(
+    resumen: str,
+    autor: Optional[str] = None,
+    delta: Optional[Dict[str, Any]] = None,
+    entidad: Optional[str] = None,
+) -> Optional[int]:
+    """Incrementa la revisión global en 1 UPDATE atómico y dispara NOTIFY real-time con Delta en PostgreSQL."""
     try:
         cfg = database.leer_cloud_config()
         autor_final = (autor or cfg.get("usuario_nombre") or "Usuario").strip()[:80]
@@ -526,15 +553,20 @@ def incrementar_revision(resumen: str, autor: Optional[str] = None) -> Optional[
                     else:
                         nueva_rev = int(row[0])
 
-                    payload_notify = json.dumps(
-                        {
-                            "revision": nueva_rev,
-                            "ultimo_cambio_en": ahora_iso,
-                            "ultimo_autor": autor_final,
-                            "ultimo_resumen": resumen_final,
-                        },
-                        ensure_ascii=False,
-                    )
+                    notify_obj: Dict[str, Any] = {
+                        "revision": nueva_rev,
+                        "ultimo_cambio_en": ahora_iso,
+                        "ultimo_autor": autor_final,
+                        "ultimo_resumen": resumen_final,
+                        "entidad": entidad or "todo",
+                    }
+                    if delta is not None:
+                        notify_obj["delta"] = delta
+                    payload_notify = json.dumps(notify_obj, ensure_ascii=False)
+                    # PostgreSQL NOTIFY tiene límite de 8000 bytes; si excede, omitir delta y dejar que el cliente recargue
+                    if len(payload_notify.encode("utf-8")) > 7200:
+                        notify_obj.pop("delta", None)
+                        payload_notify = json.dumps(notify_obj, ensure_ascii=False)
                     conn.execute(
                         text("SELECT pg_notify('horarios_sync', :payload)"),
                         {"payload": payload_notify},
@@ -568,12 +600,17 @@ def incrementar_revision(resumen: str, autor: Optional[str] = None) -> Optional[
         return None
 
 
-def incrementar_revision_async(resumen: str, autor: Optional[str] = None) -> None:
-    """Ejecuta el incremento de revisión en segundo plano para no retrasar la respuesta al usuario."""
+def incrementar_revision_async(
+    resumen: str,
+    autor: Optional[str] = None,
+    delta: Optional[Dict[str, Any]] = None,
+    entidad: Optional[str] = None,
+) -> None:
+    """Ejecuta el incremento de revisión + NOTIFY con Delta en segundo plano sin retrasar al usuario."""
     invalidar_cache_horarios()
     t = threading.Thread(
         target=incrementar_revision,
-        args=(resumen, autor),
+        args=(resumen, autor, delta, entidad),
         daemon=True,
     )
     t.start()

@@ -80,6 +80,19 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
     try {
       if (mostrarLoader) setCargando(true);
       const opts: RequestInit = { cache: 'no-store' };
+      const resBoot = await fetch(`${apiBaseUrl}/dashboard/bootstrap`, opts);
+      if (resBoot.ok) {
+        const boot = await resBoot.json();
+        if (Array.isArray(boot.profesores)) setProfesores(boot.profesores);
+        if (Array.isArray(boot.cursos)) setCursos(boot.cursos);
+        if (Array.isArray(boot.materias)) setMaterias(boot.materias);
+        if (Array.isArray(boot.cargas)) setCargas(boot.cargas);
+        if (Array.isArray(boot.bandas)) setBandas(boot.bandas);
+        if (Array.isArray(boot.grupos)) setGrupos(boot.grupos);
+        yaCargoRef.current = true;
+        return;
+      }
+
       const [rProf, rCur, rMat, rCar, rBan, rGru] = await Promise.all([
         fetch(`${apiBaseUrl}/profesores`, opts),
         fetch(`${apiBaseUrl}/cursos`, opts),

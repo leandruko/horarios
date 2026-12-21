@@ -23,6 +23,7 @@ import shutil
 import sqlite3
 import tempfile
 from fastapi import FastAPI, Depends, HTTPException, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -113,21 +114,42 @@ def formatear_minutos(minutos: int) -> str:
     return f"{signo}{h}h {m:02d}m"
 
 
-def calcular_bloques_docente(p: models.Profesor, db: Session):
+def _mapear_electivos_por_profesor(db: Session) -> Dict[int, int]:
+    """Calcula bloques semanales de electivos por docente en 1 sola consulta SQL (elimina N+1)."""
+    rows = (
+        db.query(models.BandaElectivaItem.profesor_id, models.BandaElectiva.bloques_semanales)
+        .join(models.BandaElectiva, models.BandaElectivaItem.banda_id == models.BandaElectiva.id)
+        .all()
+    )
+    mapa: Dict[int, int] = {}
+    for prof_id, blq in rows:
+        if prof_id is not None:
+            mapa[prof_id] = mapa.get(prof_id, 0) + int(blq or 0)
+    return mapa
+
+
+def calcular_bloques_docente(
+    p: models.Profesor,
+    db: Session,
+    electivos_por_prof: Optional[Dict[int, int]] = None,
+):
     bloques_reg = sum((c.bloques_totales or 0) for c in (p.cargas_regulares or []))
     bloques_pie = sum(
         (c.bloques_co_docencia or 0) + (c.bloques_aula_recursos or 0)
         for c in (p.cargas_pie or [])
     )
-    items_electivos = (
-        db.query(models.BandaElectivaItem)
-        .options(joinedload(models.BandaElectivaItem.banda))
-        .filter(models.BandaElectivaItem.profesor_id == p.id)
-        .all()
-    )
-    bloques_electivos = sum(
-        (it.banda.bloques_semanales or 0) for it in items_electivos if it.banda
-    )
+    if electivos_por_prof is not None:
+        bloques_electivos = int(electivos_por_prof.get(p.id, 0))
+    else:
+        items_electivos = (
+            db.query(models.BandaElectivaItem)
+            .options(joinedload(models.BandaElectivaItem.banda))
+            .filter(models.BandaElectivaItem.profesor_id == p.id)
+            .all()
+        )
+        bloques_electivos = sum(
+            (it.banda.bloques_semanales or 0) for it in items_electivos if it.banda
+        )
     bloques_colab = sum(
         (g.bloques_semanales or 0) for g in (p.grupos_colaborativos or [])
     )
@@ -135,13 +157,17 @@ def calcular_bloques_docente(p: models.Profesor, db: Session):
     return bloques_pedagogicos, bloques_colab
 
 
-def enriquecer_profesor(p: models.Profesor, db: Session) -> schemas.ProfesorResponse:
+def enriquecer_profesor(
+    p: models.Profesor,
+    db: Session,
+    electivos_por_prof: Optional[Dict[int, int]] = None,
+) -> schemas.ProfesorResponse:
     """
     Calcula en tiempo real los bloques pedagógicos (de 45 min) y el Desglose de Carga Horaria
     en Horas y Minutos exactos (Ley 20.903, Coordinación, Reunión PIE/Apoderados,
     Trabajo Pedagógico, Colaborativo PIE y Recreo).
     """
-    bloques_pedagogicos, bloques_colab = calcular_bloques_docente(p, db)
+    bloques_pedagogicos, bloques_colab = calcular_bloques_docente(p, db, electivos_por_prof=electivos_por_prof)
 
     minutos_aula_calc = bloques_pedagogicos * MINUTOS_POR_BLOQUE
     minutos_colab_calc = bloques_colab * MINUTOS_POR_BLOQUE
@@ -369,7 +395,8 @@ def listar_profesores(tipo: Optional[str] = None, db: Session = Depends(get_db))
     if tipo:
         query = query.filter(models.Profesor.tipo == tipo)
     profs = query.all()
-    return [enriquecer_profesor(p, db) for p in profs]
+    electivos_map = _mapear_electivos_por_profesor(db)
+    return [enriquecer_profesor(p, db, electivos_por_prof=electivos_map) for p in profs]
 
 
 @app.put(
@@ -968,16 +995,28 @@ def crear_grupo_colaborativo(
 def listar_grupos_colaborativos(db: Session = Depends(get_db)):
     grupos = (
         db.query(models.GrupoColaborativo)
-        .options(joinedload(models.GrupoColaborativo.profesores))
+        .options(
+            joinedload(models.GrupoColaborativo.profesores).joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.GrupoColaborativo.profesores).joinedload(models.Profesor.cargas_pie),
+            joinedload(models.GrupoColaborativo.profesores).joinedload(models.Profesor.grupos_colaborativos),
+        )
         .all()
     )
+    electivos_map = _mapear_electivos_por_profesor(db)
+    cache_profs: Dict[int, schemas.ProfesorResponse] = {}
+
+    def _get_prof_resp(p: models.Profesor) -> schemas.ProfesorResponse:
+        if p.id not in cache_profs:
+            cache_profs[p.id] = enriquecer_profesor(p, db, electivos_por_prof=electivos_map)
+        return cache_profs[p.id]
+
     return [
         schemas.GrupoColaborativoResponse(
             id=g.id,
             nombre=g.nombre,
             bloques_semanales=g.bloques_semanales,
             sala=g.sala or "Sala de Profesores",
-            profesores=[enriquecer_profesor(p, db) for p in g.profesores],
+            profesores=[_get_prof_resp(p) for p in g.profesores],
         )
         for g in grupos
     ]
@@ -1709,7 +1748,7 @@ def asignar_bloque_manual(
     "/horarios/{horario_id}",
     tags=["Motor de Horarios"],
 )
-def eliminar_bloque_manual(horario_id: int, db: Session = Depends(get_db)):
+def eliminar_bloque_manual(horario_id: int, request: Request, db: Session = Depends(get_db)):
     """
     Elimina un bloque asignado del horario generado sin tocar los demás.
     """
@@ -1727,6 +1766,7 @@ def eliminar_bloque_manual(horario_id: int, db: Session = Depends(get_db)):
             auto_rellenar_horas_profesor(prof, db)
             db.commit()
 
+    request.state.sync_delta = {"tipo": "ELIMINAR_BLOQUE", "id": horario_id}
     return {"status": "SUCCESS", "message": "Bloque eliminado del horario correctamente."}
 
 
@@ -1769,6 +1809,7 @@ def editar_bloque_manual(
 )
 def mover_bloque_manual(
     req: schemas.MoverBloqueRequest,
+    request: Request,
     db: Session = Depends(get_db)
 ):
     item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == req.horario_id).first()
@@ -1794,6 +1835,16 @@ def mover_bloque_manual(
         item.sala = req.nueva_sala
     db.commit()
     db.refresh(item)
+
+    request.state.sync_delta = {
+        "tipo": "MOVER_BLOQUE",
+        "id": item.id,
+        "dia": item.dia,
+        "bloque": item.bloque,
+        "posicion_anterior_dia": item.posicion_anterior_dia,
+        "posicion_anterior_bloque": item.posicion_anterior_bloque,
+        "sala": item.sala,
+    }
 
     return {
         "status": "SUCCESS",
@@ -1824,6 +1875,7 @@ def prechequeo_horario(db: Session = Depends(get_db)):
 def fijar_bloque_horario(
     horario_id: int,
     req: schemas.FijarBloqueRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     item = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == horario_id).first()
@@ -1849,6 +1901,12 @@ def fijar_bloque_horario(
         reg.bloque_fijo = nuevo_estado
     db.commit()
 
+    request.state.sync_delta = {
+        "tipo": "FIJAR_BLOQUE",
+        "ids": [reg.id for reg in afectados],
+        "bloque_fijo": nuevo_estado,
+    }
+
     accion = "fijado con candado" if nuevo_estado else "desfijado"
     return {
         "status": "SUCCESS",
@@ -1864,13 +1922,14 @@ def fijar_bloque_horario(
     tags=["Motor de Horarios"],
     summary="Quita el candado a todos los bloques fijados del horario actual",
 )
-def desfijar_todos_los_bloques(db: Session = Depends(get_db)):
+def desfijar_todos_los_bloques(request: Request, db: Session = Depends(get_db)):
     cantidad = (
         db.query(models.HorarioGenerado)
         .filter(models.HorarioGenerado.bloque_fijo == True)
         .update({"bloque_fijo": False})
     )
     db.commit()
+    request.state.sync_delta = {"tipo": "DESFIJAR_TODOS"}
     return {
         "status": "SUCCESS",
         "desfijados": cantidad,
@@ -1884,6 +1943,7 @@ def desfijar_todos_los_bloques(db: Session = Depends(get_db)):
 )
 def intercambiar_bloques_manual(
     req: schemas.IntercambiarBloquesRequest,
+    request: Request,
     db: Session = Depends(get_db)
 ):
     item1 = db.query(models.HorarioGenerado).filter(models.HorarioGenerado.id == req.horario_id_1).first()
@@ -1921,6 +1981,20 @@ def intercambiar_bloques_manual(
     item2.bloque = bloque1
     db.commit()
 
+    request.state.sync_delta = {
+        "tipo": "INTERCAMBIAR_BLOQUES",
+        "id1": item1.id,
+        "dia1": item1.dia,
+        "bloque1": item1.bloque,
+        "posicion_anterior_dia1": dia1,
+        "posicion_anterior_bloque1": bloque1,
+        "id2": item2.id,
+        "dia2": item2.dia,
+        "bloque2": item2.bloque,
+        "posicion_anterior_dia2": dia2,
+        "posicion_anterior_bloque2": bloque2,
+    }
+
     return {
         "status": "SUCCESS",
         "message": f"Bloques intercambiados correctamente entre ({dia1} {bloque1.split('(')[0].strip()}) y ({dia2} {bloque2.split('(')[0].strip()})."
@@ -1933,6 +2007,7 @@ def intercambiar_bloques_manual(
 )
 def revertir_bloque_manual(
     req: schemas.RevertirBloqueRequest,
+    request: Request,
     db: Session = Depends(get_db)
 ):
     """
@@ -1963,6 +2038,14 @@ def revertir_bloque_manual(
     item.posicion_anterior_dia = None
     item.posicion_anterior_bloque = None
     db.commit()
+    request.state.sync_delta = {
+        "tipo": "MOVER_BLOQUE",
+        "id": item.id,
+        "dia": item.dia,
+        "bloque": item.bloque,
+        "posicion_anterior_dia": None,
+        "posicion_anterior_bloque": None,
+    }
     db.refresh(item)
 
     return {
@@ -3196,6 +3279,118 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
     }
 
 
+@app.get("/dashboard/bootstrap", tags=["Utilidades"])
+def obtener_bootstrap_dashboard(db: Session = Depends(get_db)):
+    """
+    Endpoint unificado de alta velocidad para DashboardGestion y DatabaseEditor:
+    retorna materias, cursos, profesores, cargas, bandas, grupos y stats en 1 sola petición HTTP,
+    sin consultas N+1 y con caché en RAM vinculado a `sync_estado.revision`.
+    """
+    rev_actual = None
+    try:
+        r_rev = db.execute(sa_text("SELECT revision FROM sync_estado WHERE id = 1")).fetchone()
+        if r_rev and r_rev[0] is not None:
+            rev_actual = int(r_rev[0])
+            cached = cloud_sync_service.obtener_cache_bootstrap(rev_actual)
+            if cached is not None:
+                return cached
+    except Exception:
+        rev_actual = None
+
+    materias = db.query(models.Materia).order_by(models.Materia.nombre).all()
+    cursos = db.query(models.Curso).all()
+    profs = (
+        db.query(models.Profesor)
+        .options(
+            joinedload(models.Profesor.cargas_regulares),
+            joinedload(models.Profesor.cargas_pie),
+            joinedload(models.Profesor.grupos_colaborativos),
+        )
+        .all()
+    )
+    cargas = (
+        db.query(models.CargaAcademica)
+        .options(
+            joinedload(models.CargaAcademica.profesor_regular),
+            joinedload(models.CargaAcademica.profesor_pie),
+            joinedload(models.CargaAcademica.curso),
+        )
+        .all()
+    )
+    bandas = (
+        db.query(models.BandaElectiva)
+        .options(
+            joinedload(models.BandaElectiva.cursos),
+            joinedload(models.BandaElectiva.items).joinedload(models.BandaElectivaItem.profesor),
+        )
+        .all()
+    )
+    grupos = (
+        db.query(models.GrupoColaborativo)
+        .options(joinedload(models.GrupoColaborativo.profesores))
+        .all()
+    )
+    horarios_count = int(db.execute(sa_text("SELECT COUNT(*) FROM horarios_generados")).scalar() or 0)
+
+    # Calcular electivos por profesor en memoria usando las bandas ya cargadas (0 consultas extra)
+    electivos_map: Dict[int, int] = {}
+    for b in bandas:
+        blq = int(b.bloques_semanales or 0)
+        for it in (b.items or []):
+            if it.profesor_id is not None:
+                electivos_map[it.profesor_id] = electivos_map.get(it.profesor_id, 0) + blq
+
+    profs_resp = [enriquecer_profesor(p, db, electivos_por_prof=electivos_map) for p in profs]
+    profs_resp_by_id = {pr.id: pr for pr in profs_resp}
+
+    grupos_resp = [
+        schemas.GrupoColaborativoResponse(
+            id=g.id,
+            nombre=g.nombre,
+            bloques_semanales=g.bloques_semanales,
+            sala=g.sala or "Sala de Profesores",
+            profesores=[
+                profs_resp_by_id[p.id] if p.id in profs_resp_by_id else enriquecer_profesor(p, db, electivos_por_prof=electivos_map)
+                for p in (g.profesores or [])
+            ],
+        )
+        for g in grupos
+    ]
+
+    total_demandados = sum(int(c.bloques_totales or 0) for c in cargas) + sum(int(b.bloques_semanales or 0) for b in bandas)
+    stats_obj = {
+        "total_profesores": len(profs),
+        "profesores_regulares": sum(1 for p in profs if p.tipo == "Regular"),
+        "profesores_pie": sum(1 for p in profs if p.tipo == "PIE"),
+        "total_cursos": len(cursos),
+        "cursos_parvularia": sum(1 for c in cursos if c.nivel == "Parvularia"),
+        "cursos_basica": sum(1 for c in cursos if c.nivel == "Basica"),
+        "cursos_media": sum(1 for c in cursos if c.nivel == "Media"),
+        "cursos_epja": sum(1 for c in cursos if c.nivel == "EPJA"),
+        "total_materias": len(materias),
+        "total_cargas": len(cargas),
+        "cargas_pie": sum(1 for c in cargas if (c.requiere_pie or (c.bloques_co_docencia or 0) > 0)),
+        "total_bandas_electivas": len(bandas),
+        "total_grupos_colaborativos": len(grupos),
+        "total_bloques_demandados": total_demandados,
+        "total_bloques_programados": horarios_count,
+    }
+
+    payload = jsonable_encoder({
+        "materias": [schemas.MateriaResponse.from_orm(m) for m in materias],
+        "cursos": [schemas.CursoResponse.from_orm(c) for c in cursos],
+        "profesores": profs_resp,
+        "cargas": [schemas.CargaAcademicaResponse.from_orm(c) for c in cargas],
+        "bandas": [schemas.BandaElectivaResponse.from_orm(b) for b in bandas],
+        "grupos": grupos_resp,
+        "stats": stats_obj,
+    })
+
+    if rev_actual is not None:
+        cloud_sync_service.guardar_cache_bootstrap(rev_actual, payload)
+    return payload
+
+
 @app.get("/stats", response_model=schemas.ResumenEstadisticas, tags=["Utilidades"])
 def obtener_estadisticas(db: Session = Depends(get_db)):
     """Métricas agregadas del colegio para el Dashboard en 1 sola consulta SQL (alta velocidad en la nube)."""
@@ -3314,8 +3509,27 @@ async def sync_revision_middleware(request, call_next):
                 ("/sistema/precarga-basica", "Ejecutó precarga básica"),
                 ("/sistema/importar-excel", "Importó datos desde Excel"),
             ]
+            entidad_mapa = [
+                ("/horarios", "horarios"),
+                ("/generar-horario", "horarios"),
+                ("/perfiles-horario", "horarios"),
+                ("/profesores", "profesores"),
+                ("/cursos", "cursos"),
+                ("/materias", "materias"),
+                ("/cargas-academicas", "cargas"),
+                ("/bandas-electivas", "electivos"),
+                ("/grupos-colaborativos", "colaborativos"),
+                ("/salas", "todo"),
+            ]
+            entidad = next((ent for pref, ent in entidad_mapa if pref in ruta), "todo")
+            delta = getattr(request.state, "sync_delta", None)
             resumen = next((txt for pref, txt in etiquetas if pref in ruta), f"Actualizó {ruta}")
-            cloud_sync_service.incrementar_revision_async(resumen=resumen, autor=autor)
+            cloud_sync_service.incrementar_revision_async(
+                resumen=resumen,
+                autor=autor,
+                delta=delta,
+                entidad=entidad,
+            )
     except Exception:
         pass
     return response

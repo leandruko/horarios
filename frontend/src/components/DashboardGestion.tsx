@@ -353,12 +353,27 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       return dArea !== 0 ? dArea : a.nombre.localeCompare(b.nombre, 'es');
     });
 
-  // Cargar todos los datos (silencioso tras la primera carga para nunca blanquear la pantalla)
+  // Cargar todos los datos en 1 sola llamada (/dashboard/bootstrap, sin N+1 ni parpadeos)
   const cargarTodo = useCallback(async (silencioso = false) => {
     const mostrarLoader = !silencioso && !yaCargoRef.current;
     try {
       if (mostrarLoader) setCargandoDatos(true);
       const opts: RequestInit = { cache: 'no-store' };
+      const resBoot = await fetch(`${apiBaseUrl}/dashboard/bootstrap`, opts);
+      if (resBoot.ok) {
+        const boot = await resBoot.json();
+        if (Array.isArray(boot.materias)) setMaterias(boot.materias);
+        if (Array.isArray(boot.cursos)) setCursos(boot.cursos);
+        if (Array.isArray(boot.profesores)) setProfesores(boot.profesores);
+        if (Array.isArray(boot.cargas)) setCargas(boot.cargas);
+        if (Array.isArray(boot.bandas)) setBandas(boot.bandas);
+        if (Array.isArray(boot.grupos)) setGrupos(boot.grupos);
+        if (boot.stats) setStats(boot.stats);
+        yaCargoRef.current = true;
+        return;
+      }
+
+      // Respaldo por compatibilidad si se conecta a un backend antiguo sin /dashboard/bootstrap
       const [resMaterias, resCursos, resProfs, resCargas, resBandas, resGrupos, resStats] = await Promise.all([
         fetch(`${apiBaseUrl}/materias`, opts),
         fetch(`${apiBaseUrl}/cursos`, opts),
@@ -571,12 +586,15 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       'Eliminar docente',
       '¿Seguro que deseas eliminar a este docente y todas sus asignaciones asociadas? Esta acción no se puede deshacer.',
       async () => {
+        const prevProfs = profesores;
+        setProfesores((curr) => curr.filter((p) => p.id !== id));
         try {
           const res = await fetch(`${apiBaseUrl}/profesores/${id}`, { method: 'DELETE' });
           if (!res.ok) throw new Error('Error al eliminar docente.');
           setAlerta({ tipo: 'exito', mensaje: 'Docente eliminado correctamente.' });
-          await cargarTodo();
+          cargarTodo(true);
         } catch (err: any) {
+          setProfesores(prevProfs);
           setAlerta({ tipo: 'error', mensaje: err.message });
         }
       }
@@ -597,26 +615,37 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       setAlerta({ tipo: 'error', mensaje: 'El nombre del curso no puede estar vacío.' });
       return;
     }
+    const prevCursos = cursos;
+    const nombreLimpio = editCursoForm.nombre.trim();
+    const nivelNuevo = editCursoForm.nivel;
+    const jornadaNueva = editCursoForm.jornada;
+
+    // Optimista 0 ms
+    setCursos((curr) =>
+      curr.map((c) => (c.id === cursoId ? { ...c, nombre: nombreLimpio, nivel: nivelNuevo, jornada: jornadaNueva } : c))
+    );
+    setEditandoCursoId(null);
+    setEditCursoForm(null);
+
     try {
       setGuardandoCursoEdit(true);
       const res = await fetch(`${apiBaseUrl}/cursos/${cursoId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          nombre: editCursoForm.nombre.trim(),
-          nivel: editCursoForm.nivel,
-          jornada: editCursoForm.jornada,
+          nombre: nombreLimpio,
+          nivel: nivelNuevo,
+          jornada: jornadaNueva,
         }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || 'Error al actualizar el curso.');
       }
-      setEditandoCursoId(null);
-      setEditCursoForm(null);
       setAlerta({ tipo: 'exito', mensaje: 'Curso actualizado correctamente.' });
-      await cargarTodo();
+      cargarTodo(true);
     } catch (err: any) {
+      setCursos(prevCursos);
       setAlerta({ tipo: 'error', mensaje: err.message });
     } finally {
       setGuardandoCursoEdit(false);
@@ -629,21 +658,33 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       setAlerta({ tipo: 'error', mensaje: 'Debe ingresar el nombre del curso.' });
       return;
     }
+    const nombreNuevo = nuevoCursoNombre.trim();
+    const tempId = -Date.now();
+    const prevCursos = cursos;
+    setCursos((curr) => [
+      ...curr,
+      { id: tempId, nombre: nombreNuevo, nivel: nuevoCursoNivel, jornada: nuevoCursoJornada } as Curso,
+    ]);
+    setNuevoCursoNombre('');
+
     try {
       const res = await fetch(`${apiBaseUrl}/cursos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          nombre: nuevoCursoNombre.trim(),
+          nombre: nombreNuevo,
           nivel: nuevoCursoNivel,
           jornada: nuevoCursoJornada,
         }),
       });
       if (!res.ok) throw new Error('Error al guardar curso.');
-      setNuevoCursoNombre('');
+      const creado: Curso = await res.json();
+      setCursos((curr) => curr.map((c) => (c.id === tempId ? creado : c)));
       setAlerta({ tipo: 'exito', mensaje: 'Curso registrado exitosamente.' });
-      await cargarTodo();
+      cargarTodo(true);
     } catch (err: any) {
+      setCursos(prevCursos);
+      setNuevoCursoNombre(nombreNuevo);
       setAlerta({ tipo: 'error', mensaje: err.message });
     }
   };
@@ -653,12 +694,15 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       'Eliminar curso',
       '¿Seguro que deseas eliminar este curso y todas sus cargas académicas asociadas?',
       async () => {
+        const prevCursos = cursos;
+        setCursos((curr) => curr.filter((c) => c.id !== id));
         try {
           const res = await fetch(`${apiBaseUrl}/cursos/${id}`, { method: 'DELETE' });
           if (!res.ok) throw new Error('Error al eliminar curso.');
           setAlerta({ tipo: 'exito', mensaje: 'Curso eliminado.' });
-          await cargarTodo();
+          cargarTodo(true);
         } catch (err: any) {
+          setCursos(prevCursos);
           setAlerta({ tipo: 'error', mensaje: err.message });
         }
       }
@@ -671,17 +715,27 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       setAlerta({ tipo: 'error', mensaje: 'Indique el nombre de la materia.' });
       return;
     }
+    const nombreNuevo = nuevaMateriaNombre.trim();
+    const areaNueva = nuevaMateriaArea;
+    const tempId = -Date.now();
+    const prevMaterias = materias;
+    setMaterias((curr) => [...curr, { id: tempId, nombre: nombreNuevo, area: areaNueva }]);
+    setNuevaMateriaNombre('');
+
     try {
       const res = await fetch(`${apiBaseUrl}/materias`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nombre: nuevaMateriaNombre.trim(), area: nuevaMateriaArea }),
+        body: JSON.stringify({ nombre: nombreNuevo, area: areaNueva }),
       });
       if (!res.ok) throw new Error('Error al guardar materia en el catálogo.');
-      setNuevaMateriaNombre('');
+      const creada: Materia = await res.json();
+      setMaterias((curr) => curr.map((m) => (m.id === tempId ? creada : m)));
       setAlerta({ tipo: 'exito', mensaje: 'Materia guardada en el catálogo.' });
-      await cargarTodo();
+      cargarTodo(true);
     } catch (err: any) {
+      setMaterias(prevMaterias);
+      setNuevaMateriaNombre(nombreNuevo);
       setAlerta({ tipo: 'error', mensaje: err.message });
     }
   };
@@ -703,23 +757,31 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       setAlerta({ tipo: 'error', mensaje: 'El nombre de la asignatura no puede estar vacío.' });
       return;
     }
+    const prevMaterias = materias;
+    const nombreLimpio = editMateriaNombre.trim();
+    const areaLimpia = editMateriaArea || 'General';
+    setMaterias((curr) =>
+      curr.map((m) => (m.id === materiaId ? { ...m, nombre: nombreLimpio, area: areaLimpia } : m))
+    );
+    handleCancelarEdicionMateria();
+
     try {
       const res = await fetch(`${apiBaseUrl}/materias/${materiaId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          nombre: editMateriaNombre.trim(),
-          area: editMateriaArea || 'General',
+          nombre: nombreLimpio,
+          area: areaLimpia,
         }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || 'Error al actualizar asignatura.');
       }
-      handleCancelarEdicionMateria();
       setAlerta({ tipo: 'exito', mensaje: 'Asignatura actualizada correctamente.' });
-      await cargarTodo();
+      cargarTodo(true);
     } catch (err: any) {
+      setMaterias(prevMaterias);
       setAlerta({ tipo: 'error', mensaje: err.message });
     }
   };
@@ -729,16 +791,19 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       'Eliminar asignatura',
       `¿Seguro que deseas eliminar "${m.nombre}" del catálogo institucional?`,
       async () => {
+        const prevMaterias = materias;
+        setMaterias((curr) => curr.filter((x) => x.id !== m.id));
+        if (editandoMateriaId === m.id) handleCancelarEdicionMateria();
         try {
           const res = await fetch(`${apiBaseUrl}/materias/${m.id}`, { method: 'DELETE' });
           if (!res.ok) {
             const err = await res.json().catch(() => ({}));
             throw new Error(err.detail || 'Error al eliminar asignatura.');
           }
-          if (editandoMateriaId === m.id) handleCancelarEdicionMateria();
           setAlerta({ tipo: 'exito', mensaje: `Asignatura "${m.nombre}" eliminada.` });
-          await cargarTodo();
+          cargarTodo(true);
         } catch (err: any) {
+          setMaterias(prevMaterias);
           setAlerta({ tipo: 'error', mensaje: err.message });
         }
       },
@@ -858,12 +923,15 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       'Eliminar carga horaria',
       '¿Seguro que deseas eliminar esta asignación académica?',
       async () => {
+        const prevCargas = cargas;
+        setCargas((curr) => curr.filter((c) => c.id !== id));
         try {
           const res = await fetch(`${apiBaseUrl}/cargas-academicas/${id}`, { method: 'DELETE' });
           if (!res.ok) throw new Error('Error al eliminar carga.');
           setAlerta({ tipo: 'exito', mensaje: 'Carga eliminada correctamente.' });
-          await cargarTodo();
+          cargarTodo(true);
         } catch (err: any) {
+          setCargas(prevCargas);
           setAlerta({ tipo: 'error', mensaje: err.message });
         }
       }

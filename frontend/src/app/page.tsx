@@ -314,6 +314,103 @@ export default function Home() {
     let cancelado = false;
     let enCurso = false;
 
+    const aplicarDeltaGrillaEnMemoria = (delta: Record<string, any> | null | undefined): boolean => {
+      if (!delta || !delta.tipo) return false;
+      const tipo = String(delta.tipo);
+      if (tipo === 'MOVER_BLOQUE' && delta.id) {
+        setData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            horarios: prev.horarios.map((h) =>
+              h.id === Number(delta.id)
+                ? {
+                    ...h,
+                    dia: delta.dia ?? h.dia,
+                    bloque: delta.bloque ?? h.bloque,
+                    posicion_anterior_dia:
+                      delta.posicion_anterior_dia !== undefined
+                        ? delta.posicion_anterior_dia
+                        : h.posicion_anterior_dia,
+                    posicion_anterior_bloque:
+                      delta.posicion_anterior_bloque !== undefined
+                        ? delta.posicion_anterior_bloque
+                        : h.posicion_anterior_bloque,
+                    sala: delta.sala ?? h.sala,
+                  }
+                : h
+            ),
+          };
+        });
+        return true;
+      }
+      if (tipo === 'INTERCAMBIAR_BLOQUES' && delta.id1 && delta.id2) {
+        setData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            horarios: prev.horarios.map((h) => {
+              if (h.id === Number(delta.id1)) {
+                return {
+                  ...h,
+                  dia: delta.dia1 ?? h.dia,
+                  bloque: delta.bloque1 ?? h.bloque,
+                  posicion_anterior_dia: delta.posicion_anterior_dia1 ?? h.posicion_anterior_dia,
+                  posicion_anterior_bloque: delta.posicion_anterior_bloque1 ?? h.posicion_anterior_bloque,
+                };
+              }
+              if (h.id === Number(delta.id2)) {
+                return {
+                  ...h,
+                  dia: delta.dia2 ?? h.dia,
+                  bloque: delta.bloque2 ?? h.bloque,
+                  posicion_anterior_dia: delta.posicion_anterior_dia2 ?? h.posicion_anterior_dia,
+                  posicion_anterior_bloque: delta.posicion_anterior_bloque2 ?? h.posicion_anterior_bloque,
+                };
+              }
+              return h;
+            }),
+          };
+        });
+        return true;
+      }
+      if (tipo === 'FIJAR_BLOQUE' && Array.isArray(delta.ids)) {
+        const idsSet = new Set<number>(delta.ids.map((x: any) => Number(x)));
+        const fijoVal = Boolean(delta.bloque_fijo);
+        setData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            horarios: prev.horarios.map((h) => (idsSet.has(h.id) ? { ...h, bloque_fijo: fijoVal } : h)),
+          };
+        });
+        return true;
+      }
+      if (tipo === 'DESFIJAR_TODOS') {
+        setData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            horarios: prev.horarios.map((h) => (h.bloque_fijo ? { ...h, bloque_fijo: false } : h)),
+          };
+        });
+        return true;
+      }
+      if (tipo === 'ELIMINAR_BLOQUE' && delta.id) {
+        setData((prev) => {
+          if (!prev) return prev;
+          const filtrados = prev.horarios.filter((h) => h.id !== Number(delta.id));
+          return {
+            ...prev,
+            total_bloques_programados: filtrados.length,
+            horarios: filtrados,
+          };
+        });
+        return true;
+      }
+      return false;
+    };
+
     const aplicarEstadoEntrante = (nuevo: SyncEstadoInfo) => {
       if (cancelado || !nuevo) return;
       const revPrev = ultimaRevisionRef.current;
@@ -326,15 +423,27 @@ export default function Home() {
         const autorCambio = (nuevo.ultimo_autor || '').trim().toLowerCase();
         const esOtroUsuario = !miNombre || !autorCambio || miNombre !== autorCambio;
 
-        // Refresco silencioso in-place (sin desmontar ni borrar información de la pantalla)
-        fetchHorarios(true);
+        // 1. Si llegó un Delta exacto de la grilla, aplicarlo en 0 ms en memoria (0 consultas SQL extra!)
+        const deltaAplicado = aplicarDeltaGrillaEnMemoria(nuevo.delta);
+
+        if (!deltaAplicado) {
+          const ent = nuevo.entidad || 'todo';
+          if (ent === 'horarios' || ent === 'todo') {
+            fetchHorarios(true);
+          }
+          if (esOtroUsuario && ent !== 'horarios') {
+            setSyncVersionKey((k) => k + 1);
+          } else if (esOtroUsuario && ent === 'todo') {
+            setSyncVersionKey((k) => k + 1);
+          }
+        }
+
         if (esOtroUsuario) {
-          setSyncVersionKey((k) => k + 1);
           toast(
             `${nuevo.ultimo_autor || 'Otro PC'}: ${
               nuevo.ultimo_resumen || 'Actualizó el horario'
             }`,
-            { icon: '⚡', duration: 2600 }
+            { icon: '⚡', duration: 2400 }
           );
         }
       } else {

@@ -32,6 +32,8 @@ export interface SyncEstadoInfo {
   ultimo_cambio_en?: string | null;
   ultimo_autor?: string;
   ultimo_resumen?: string;
+  entidad?: string;
+  delta?: Record<string, any> | null;
 }
 
 interface PruebaConexionResult {
