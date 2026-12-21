@@ -33,6 +33,11 @@ else:
 LOCAL_DB_PATH = os.path.join(BASE_DIR, "horarios.db")
 LOCAL_SQLITE_URL = f"sqlite:///{LOCAL_DB_PATH}"
 CLOUD_CONFIG_PATH = os.path.join(BASE_DIR, "cloud_config.json")
+APPDATA_CONFIG_DIR = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"),
+    "Horarios_ALafken",
+)
+APPDATA_CONFIG_PATH = os.path.join(APPDATA_CONFIG_DIR, "cloud_config.json")
 _CLOUD_CONFIG_CACHE: Optional[Dict[str, Any]] = None
 
 
@@ -54,19 +59,29 @@ def normalizar_database_url(raw_url: str) -> str:
 
 
 def leer_cloud_config(forzar_disco: bool = False) -> Dict[str, Any]:
-    """Lee la configuración local de nube (cloud_config.json, cacheada en RAM)."""
+    """Lee la configuración de nube (local junto al .exe o persistente en %APPDATA%, cacheada en RAM)."""
     global _CLOUD_CONFIG_CACHE
     if _CLOUD_CONFIG_CACHE is not None and not forzar_disco:
         return dict(_CLOUD_CONFIG_CACHE)
-    if os.path.exists(CLOUD_CONFIG_PATH):
-        try:
-            with open(CLOUD_CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    _CLOUD_CONFIG_CACHE = dict(data)
-                    return dict(data)
-        except Exception:
-            pass
+
+    for ruta in (CLOUD_CONFIG_PATH, APPDATA_CONFIG_PATH):
+        if os.path.exists(ruta):
+            try:
+                with open(ruta, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict) and (data.get("database_url") or data.get("modo") == "cloud"):
+                        _CLOUD_CONFIG_CACHE = dict(data)
+                        # Si vino desde %APPDATA% (tras actualizar el .zip), reflejar junto al .exe
+                        if ruta == APPDATA_CONFIG_PATH and not os.path.exists(CLOUD_CONFIG_PATH):
+                            try:
+                                with open(CLOUD_CONFIG_PATH, "w", encoding="utf-8") as fw:
+                                    json.dump(data, fw, ensure_ascii=False, indent=2)
+                            except Exception:
+                                pass
+                        return dict(data)
+            except Exception:
+                pass
+
     default_cfg = {"modo": "local", "database_url": "", "usuario_nombre": ""}
     _CLOUD_CONFIG_CACHE = dict(default_cfg)
     return default_cfg
@@ -81,6 +96,12 @@ def guardar_cloud_config(modo: str, database_url: str = "", usuario_nombre: str 
     }
     with open(CLOUD_CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+    try:
+        os.makedirs(APPDATA_CONFIG_DIR, exist_ok=True)
+        with open(APPDATA_CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
     _CLOUD_CONFIG_CACHE = dict(payload)
 
 

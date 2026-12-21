@@ -308,11 +308,40 @@ export default function Home() {
       .catch(() => {});
   }, []);
 
-  // Auto-sincronización rápida en vivo (cada 1,5 s + al volver a enfocar la ventana) cuando está en Supabase
+  // Sincronización REAL-TIME en vivo (SSE Push desde PostgreSQL LISTEN/NOTIFY + respaldo silencioso sin parpadeos)
   useEffect(() => {
     if (!syncEstado?.conectado_nube) return;
     let cancelado = false;
     let enCurso = false;
+
+    const aplicarEstadoEntrante = (nuevo: SyncEstadoInfo) => {
+      if (cancelado || !nuevo) return;
+      const revPrev = ultimaRevisionRef.current;
+
+      if (revPrev !== null && nuevo.revision > revPrev) {
+        ultimaRevisionRef.current = nuevo.revision;
+        setSyncEstado(nuevo);
+
+        const miNombre = (syncEstado.usuario_nombre || '').trim().toLowerCase();
+        const autorCambio = (nuevo.ultimo_autor || '').trim().toLowerCase();
+        const esOtroUsuario = !miNombre || !autorCambio || miNombre !== autorCambio;
+
+        // Refresco silencioso in-place (sin desmontar ni borrar información de la pantalla)
+        fetchHorarios(true);
+        if (esOtroUsuario) {
+          setSyncVersionKey((k) => k + 1);
+          toast(
+            `${nuevo.ultimo_autor || 'Otro PC'}: ${
+              nuevo.ultimo_resumen || 'Actualizó el horario'
+            }`,
+            { icon: '⚡', duration: 2600 }
+          );
+        }
+      } else {
+        if (nuevo.revision) ultimaRevisionRef.current = nuevo.revision;
+        setSyncEstado((prev) => (prev ? { ...prev, ...nuevo } : nuevo));
+      }
+    };
 
     const revisarCambiosNube = async () => {
       if (cancelado || enCurso || (typeof document !== 'undefined' && document.hidden)) return;
@@ -321,41 +350,7 @@ export default function Home() {
         const res = await fetch(`${API_BASE}/sistema/sync-estado`, { cache: 'no-store' });
         if (!res.ok || cancelado) return;
         const nuevo: SyncEstadoInfo = await res.json();
-        const revPrev = ultimaRevisionRef.current;
-
-        if (revPrev !== null && nuevo.revision > revPrev) {
-          ultimaRevisionRef.current = nuevo.revision;
-          setSyncEstado(nuevo);
-
-          const miNombre = (syncEstado.usuario_nombre || '').trim().toLowerCase();
-          const autorCambio = (nuevo.ultimo_autor || '').trim().toLowerCase();
-          const esOtroUsuario = !miNombre || !autorCambio || miNombre !== autorCambio;
-
-          // Refrescar datos en segundo plano sin bloquear botones ni parpadear
-          fetchHorarios(true);
-
-          const activeTag =
-            typeof document !== 'undefined' ? document.activeElement?.tagName?.toUpperCase() : '';
-          const escribiendoEnFormulario =
-            activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-
-          // Solo remonta vistas secundarias si el cambio vino de otro PC y no estás escribiendo
-          if (esOtroUsuario && !escribiendoEnFormulario) {
-            setSyncVersionKey((k) => k + 1);
-          }
-
-          if (esOtroUsuario) {
-            toast(
-              `Sincronizado: ${nuevo.ultimo_autor || 'Otro PC'} — ${
-                nuevo.ultimo_resumen || 'Actualizó el horario'
-              }`,
-              { icon: '☁️', duration: 3000 }
-            );
-          }
-        } else {
-          ultimaRevisionRef.current = nuevo.revision;
-          setSyncEstado(nuevo);
-        }
+        aplicarEstadoEntrante(nuevo);
       } catch {
         // Red temporalmente caída; reintentará en el próximo ciclo
       } finally {
@@ -363,17 +358,39 @@ export default function Home() {
       }
     };
 
+    // 1. Canal Real-Time instantáneo vía Server-Sent Events (PostgreSQL LISTEN/NOTIFY)
+    let eventSource: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      try {
+        eventSource = new EventSource(`${API_BASE}/sistema/sync-stream`);
+        eventSource.onmessage = (ev) => {
+          try {
+            const payload: SyncEstadoInfo = JSON.parse(ev.data);
+            aplicarEstadoEntrante(payload);
+          } catch {
+            // Ignorar tramas no JSON
+          }
+        };
+      } catch {
+        eventSource = null;
+      }
+    }
+
+    // 2. Respaldo silencioso cada 6s (solo red de seguridad por si un firewall corta SSE) + instantáneo al enfocar
     const onFocusOrVisible = () => {
       if (typeof document === 'undefined' || !document.hidden) {
         revisarCambiosNube();
       }
     };
 
-    const timer = window.setInterval(revisarCambiosNube, 1500);
+    const timer = window.setInterval(revisarCambiosNube, 6000);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       cancelado = true;
+      if (eventSource) {
+        eventSource.close();
+      }
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
@@ -1067,11 +1084,10 @@ export default function Home() {
           </div>
         </header>
 
-        {/* Página Dedicada de la Sección Seleccionada */}
+        {/* Página Dedicada de la Sección Seleccionada (sin remount para evitar parpadeos al sincronizar) */}
         <main className="flex-1 pb-12">
           {SECCIONES_DASHBOARD.has(seccion) ? (
             <DashboardGestion
-              key={`dash-${syncVersionKey}`}
               apiBaseUrl={API_BASE}
               modoShell
               seccionActiva={seccion as PasoFlujo}
@@ -1083,14 +1099,15 @@ export default function Home() {
               onAutoConfigurarTodo={handleAutoConfigurarTodo}
               onSeedDemo={handleSeedDemo}
               isLoading={loading}
+              syncVersion={syncVersionKey}
             />
           ) : seccion === 'planilla' ? (
             <div className="w-full p-3 md:p-5">
               <DatabaseEditor
-                key={`db-${syncVersionKey}`}
                 apiBaseUrl={API_BASE}
                 onDataChange={() => fetchHorarios(true)}
                 onGenerarHorario={handleGenerarHorario}
+                syncVersion={syncVersionKey}
               />
             </div>
           ) : seccion === 'grilla' ? (
@@ -1118,10 +1135,20 @@ export default function Home() {
                 navegarA(mapa[sec] || 'grilla');
               }}
               onRecargar={() => fetchHorarios(true)}
+              onActualizarHorariosLocal={(updater) => {
+                setData((prev) => {
+                  if (!prev) return prev;
+                  const nuevos = updater(prev.horarios);
+                  return {
+                    ...prev,
+                    total_bloques_programados: nuevos.length,
+                    horarios: nuevos,
+                  };
+                });
+              }}
             />
           ) : seccion === 'ventanas' ? (
             <AuditoriaVentanas
-              key={`vent-${syncVersionKey}`}
               data={data}
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
@@ -1129,18 +1156,18 @@ export default function Home() {
             />
           ) : seccion === 'normativa' ? (
             <AuditoriaNormativa
-              key={`norm-${syncVersionKey}`}
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
+              syncVersion={syncVersionKey}
             />
           ) : (
             <CentroRecomendaciones
-              key={`rec-${syncVersionKey}`}
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
               onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
               onRecargar={() => fetchHorarios(true)}
               onAbrirReemplazo={() => navegarA('grilla')}
+              syncVersion={syncVersionKey}
             />
           )}
         </main>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import toast from 'react-hot-toast';
 import {
   Profesor,
@@ -49,6 +49,7 @@ interface DashboardGestionProps {
   modoShell?: boolean;
   onResumenCambio?: (resumen: ResumenConfigSidebar) => void;
   isLoading?: boolean;
+  syncVersion?: number;
 }
 
 export const DashboardGestion: React.FC<DashboardGestionProps> = ({
@@ -63,7 +64,9 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
   modoShell = false,
   onResumenCambio,
   isLoading = false,
+  syncVersion = 0,
 }) => {
+  const yaCargoRef = useRef<boolean>(false);
   const [tabInterna, setTabInterna] = useState<PasoFlujo>('cursos');
   const tabActiva: PasoFlujo = seccionActiva ?? tabInterna;
   const [subEspecial, setSubEspecial] = useState<'electivos' | 'colaborativo'>('electivos');
@@ -350,18 +353,20 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       return dArea !== 0 ? dArea : a.nombre.localeCompare(b.nombre, 'es');
     });
 
-  // Cargar todos los datos
-  const cargarTodo = useCallback(async () => {
+  // Cargar todos los datos (silencioso tras la primera carga para nunca blanquear la pantalla)
+  const cargarTodo = useCallback(async (silencioso = false) => {
+    const mostrarLoader = !silencioso && !yaCargoRef.current;
     try {
-      setCargandoDatos(true);
+      if (mostrarLoader) setCargandoDatos(true);
+      const opts: RequestInit = { cache: 'no-store' };
       const [resMaterias, resCursos, resProfs, resCargas, resBandas, resGrupos, resStats] = await Promise.all([
-        fetch(`${apiBaseUrl}/materias`),
-        fetch(`${apiBaseUrl}/cursos`),
-        fetch(`${apiBaseUrl}/profesores`),
-        fetch(`${apiBaseUrl}/cargas-academicas`),
-        fetch(`${apiBaseUrl}/bandas-electivas`),
-        fetch(`${apiBaseUrl}/grupos-colaborativos`),
-        fetch(`${apiBaseUrl}/stats`),
+        fetch(`${apiBaseUrl}/materias`, opts),
+        fetch(`${apiBaseUrl}/cursos`, opts),
+        fetch(`${apiBaseUrl}/profesores`, opts),
+        fetch(`${apiBaseUrl}/cargas-academicas`, opts),
+        fetch(`${apiBaseUrl}/bandas-electivas`, opts),
+        fetch(`${apiBaseUrl}/grupos-colaborativos`, opts),
+        fetch(`${apiBaseUrl}/stats`, opts),
       ]);
 
       if (resMaterias.ok) setMaterias(await resMaterias.json());
@@ -371,16 +376,23 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
       if (resBandas.ok) setBandas(await resBandas.json());
       if (resGrupos.ok) setGrupos(await resGrupos.json());
       if (resStats.ok) setStats(await resStats.json());
+      yaCargoRef.current = true;
     } catch (err: any) {
       console.error('Error al cargar datos:', err);
     } finally {
-      setCargandoDatos(false);
+      if (mostrarLoader) setCargandoDatos(false);
     }
   }, [apiBaseUrl]);
 
   useEffect(() => {
-    cargarTodo();
+    cargarTodo(false);
   }, [cargarTodo]);
+
+  useEffect(() => {
+    if (syncVersion > 0) {
+      cargarTodo(true);
+    }
+  }, [syncVersion, cargarTodo]);
 
   useEffect(() => {
     if (alerta) {

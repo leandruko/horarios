@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import toast from 'react-hot-toast';
 import {
   Profesor,
@@ -21,6 +21,7 @@ interface DatabaseEditorProps {
   apiBaseUrl?: string;
   onDataChange?: () => void;
   onGenerarHorario?: () => void;
+  syncVersion?: number;
 }
 
 type TablaActiva = 'cargas' | 'profesores' | 'electivos' | 'cursos' | 'colaborativos' | 'materias';
@@ -29,7 +30,9 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
   apiBaseUrl = '/api-backend',
   onDataChange,
   onGenerarHorario,
+  syncVersion = 0,
 }) => {
+  const yaCargoRef = useRef<boolean>(false);
   const [tabla, setTabla] = useState<TablaActiva>('cargas');
   const [busqueda, setBusqueda] = useState<string>('');
   const [filtroCursoId, setFiltroCursoId] = useState<string>('');
@@ -72,16 +75,18 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
     }
   };
 
-  const cargarDatos = useCallback(async () => {
+  const cargarDatos = useCallback(async (silencioso = false) => {
+    const mostrarLoader = !silencioso && !yaCargoRef.current;
     try {
-      setCargando(true);
+      if (mostrarLoader) setCargando(true);
+      const opts: RequestInit = { cache: 'no-store' };
       const [rProf, rCur, rMat, rCar, rBan, rGru] = await Promise.all([
-        fetch(`${apiBaseUrl}/profesores`),
-        fetch(`${apiBaseUrl}/cursos`),
-        fetch(`${apiBaseUrl}/materias`),
-        fetch(`${apiBaseUrl}/cargas-academicas`),
-        fetch(`${apiBaseUrl}/bandas-electivas`),
-        fetch(`${apiBaseUrl}/grupos-colaborativos`),
+        fetch(`${apiBaseUrl}/profesores`, opts),
+        fetch(`${apiBaseUrl}/cursos`, opts),
+        fetch(`${apiBaseUrl}/materias`, opts),
+        fetch(`${apiBaseUrl}/cargas-academicas`, opts),
+        fetch(`${apiBaseUrl}/bandas-electivas`, opts),
+        fetch(`${apiBaseUrl}/grupos-colaborativos`, opts),
       ]);
       if (rProf.ok) setProfesores(await rProf.json());
       if (rCur.ok) setCursos(await rCur.json());
@@ -89,16 +94,23 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
       if (rCar.ok) setCargas(await rCar.json());
       if (rBan.ok) setBandas(await rBan.json());
       if (rGru.ok) setGrupos(await rGru.json());
+      yaCargoRef.current = true;
     } catch (e: any) {
-      mostrarAviso('err', 'Error al conectar con el backend.');
+      if (!silencioso) mostrarAviso('err', 'Error al conectar con el backend.');
     } finally {
-      setCargando(false);
+      if (mostrarLoader) setCargando(false);
     }
   }, [apiBaseUrl]);
 
   useEffect(() => {
-    cargarDatos();
+    cargarDatos(false);
   }, [cargarDatos]);
+
+  useEffect(() => {
+    if (syncVersion > 0) {
+      cargarDatos(true);
+    }
+  }, [syncVersion, cargarDatos]);
 
   // =========================================================================
   // 1. GUARDAR FILA DE CARGA ACADÉMICA
@@ -519,7 +531,7 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
 
         <div className="flex items-center gap-2">
           <button
-            onClick={cargarDatos}
+            onClick={() => cargarDatos(false)}
             disabled={cargando}
             className="px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition"
           >

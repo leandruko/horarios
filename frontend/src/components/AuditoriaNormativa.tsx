@@ -1,17 +1,19 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import { AuditoriaNormativaResponse } from '../types/normativa';
 
 interface AuditoriaNormativaProps {
   apiBaseUrl?: string;
   onIrAGrilla?: () => void;
+  syncVersion?: number;
 }
 
 export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
   apiBaseUrl = '/api-backend',
   onIrAGrilla,
+  syncVersion = 0,
 }) => {
   const [data, setData] = useState<AuditoriaNormativaResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -45,25 +47,31 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
     }
   };
 
-  const cargarAuditoria = async () => {
+  const cargarAuditoria = useCallback(async (silencioso = false) => {
     try {
-      setLoading(true);
-      const res = await fetch(`${apiBaseUrl}/auditoria/cumplimiento-normativo`);
+      if (!silencioso) setLoading(true);
+      const res = await fetch(`${apiBaseUrl}/auditoria/cumplimiento-normativo`, { cache: 'no-store' });
       if (!res.ok) {
         throw new Error('Error al cargar la auditoría normativa.');
       }
       const json: AuditoriaNormativaResponse = await res.json();
       setData(json);
     } catch (err: any) {
-      toast.error(err.message || 'Error al conectar con el servidor.');
+      if (!silencioso) toast.error(err.message || 'Error al conectar con el servidor.');
     } finally {
-      setLoading(false);
+      if (!silencioso) setLoading(false);
     }
-  };
+  }, [apiBaseUrl]);
 
   useEffect(() => {
-    cargarAuditoria();
-  }, [apiBaseUrl]);
+    cargarAuditoria(false);
+  }, [cargarAuditoria]);
+
+  useEffect(() => {
+    if (syncVersion > 0) {
+      cargarAuditoria(true);
+    }
+  }, [syncVersion, cargarAuditoria]);
 
   const handleImprimirCertificado = () => {
     if (!data) return;
@@ -222,7 +230,7 @@ export const AuditoriaNormativa: React.FC<AuditoriaNormativaProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={cargarAuditoria}
+            onClick={() => cargarAuditoria(false)}
             className="flex items-center justify-center px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-semibold transition-all cursor-pointer border border-slate-200"
           >
             <span>Re-auditar</span>

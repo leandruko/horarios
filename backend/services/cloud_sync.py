@@ -7,11 +7,15 @@ Sincronización en vivo y migración SQLite <-> Supabase PostgreSQL para el modo
   la pantalla del otro usuario cuando hay cambios.
 """
 
+import asyncio
+import json
 import os
+import select
 import shutil
 import threading
+import time
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -20,6 +24,156 @@ import models
 
 _SYNC_WRITE_LOCK = threading.Lock()
 _HORARIOS_CACHE: Dict[str, Any] = {"url": None, "revision": None, "payload": None}
+
+# Suscriptores SSE activos: lista de tuplas (asyncio.AbstractEventLoop, asyncio.Queue)
+_SSE_LOCK = threading.Lock()
+_SSE_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = []
+
+# Control del hilo LISTEN de PostgreSQL (real-time push)
+_PG_LISTENER_LOCK = threading.Lock()
+_PG_LISTENER_STOP: Optional[threading.Event] = None
+_PG_LISTENER_THREAD: Optional[threading.Thread] = None
+_PG_LISTENER_URL: Optional[str] = None
+_PG_LISTENER_CONECTADO: bool = False
+
+
+def suscribir_sse(loop: asyncio.AbstractEventLoop) -> asyncio.Queue:
+    q: asyncio.Queue = asyncio.Queue(maxsize=32)
+    with _SSE_LOCK:
+        _SSE_SUBSCRIBERS.append((loop, q))
+    return q
+
+
+def desuscribir_sse(q: asyncio.Queue) -> None:
+    with _SSE_LOCK:
+        _SSE_SUBSCRIBERS[:] = [(lp, item) for (lp, item) in _SSE_SUBSCRIBERS if item is not q]
+
+
+def publicar_evento_sse(evento: Dict[str, Any]) -> None:
+    """Empuja un evento real-time a todos los navegadores conectados vía SSE."""
+    with _SSE_LOCK:
+        suscriptores = list(_SSE_SUBSCRIBERS)
+    for loop, q in suscriptores:
+        try:
+            def _put(queue=q, data=evento):
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except Exception:
+                        pass
+                try:
+                    queue.put_nowait(data)
+                except Exception:
+                    pass
+            loop.call_soon_threadsafe(_put)
+        except Exception:
+            pass
+
+
+def _dsn_psycopg2_desde_sqlalchemy(url: str) -> str:
+    dsn = (url or "").strip()
+    if dsn.startswith("postgresql+psycopg2://"):
+        dsn = "postgresql://" + dsn[len("postgresql+psycopg2://"):]
+    return dsn
+
+
+def detener_listener_pg() -> None:
+    global _PG_LISTENER_STOP, _PG_LISTENER_THREAD, _PG_LISTENER_URL, _PG_LISTENER_CONECTADO
+    with _PG_LISTENER_LOCK:
+        if _PG_LISTENER_STOP is not None:
+            _PG_LISTENER_STOP.set()
+        _PG_LISTENER_STOP = None
+        _PG_LISTENER_THREAD = None
+        _PG_LISTENER_URL = None
+        _PG_LISTENER_CONECTADO = False
+
+
+def _bucle_listener_pg(url_objetivo: str, stop_event: threading.Event) -> None:
+    global _PG_LISTENER_CONECTADO
+    try:
+        import psycopg2
+    except Exception:
+        return
+
+    dsn = _dsn_psycopg2_desde_sqlalchemy(url_objetivo)
+    while not stop_event.is_set() and database.SQLALCHEMY_DATABASE_URL == url_objetivo:
+        conn = None
+        try:
+            conn = psycopg2.connect(
+                dsn,
+                connect_timeout=10,
+                keepalives=1,
+                keepalives_idle=25,
+                keepalives_interval=10,
+                keepalives_count=4,
+            )
+            conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
+            with conn.cursor() as cur:
+                cur.execute("LISTEN horarios_sync;")
+            _PG_LISTENER_CONECTADO = True
+
+            while not stop_event.is_set() and database.SQLALCHEMY_DATABASE_URL == url_objetivo:
+                readable, _, _ = select.select([conn], [], [], 2.0)
+                if not readable:
+                    continue
+                conn.poll()
+                while conn.notifies:
+                    notify = conn.notifies.pop(0)
+                    invalidar_cache_horarios()
+                    try:
+                        payload = json.loads(notify.payload) if notify.payload else {}
+                    except Exception:
+                        payload = {}
+                    evento = {
+                        **database.obtener_estado_conexion(),
+                        "realtime_activo": True,
+                        "revision": int(payload.get("revision") or 0),
+                        "ultimo_cambio_en": payload.get("ultimo_cambio_en"),
+                        "ultimo_autor": payload.get("ultimo_autor") or "Otro PC",
+                        "ultimo_resumen": payload.get("ultimo_resumen") or "Actualizó el horario",
+                    }
+                    publicar_evento_sse(evento)
+        except Exception:
+            _PG_LISTENER_CONECTADO = False
+            if stop_event.wait(3.0):
+                break
+        finally:
+            _PG_LISTENER_CONECTADO = False
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def asegurar_listener_pg() -> None:
+    """Inicia el hilo real-time PostgreSQL LISTEN/NOTIFY si el sistema está en Modo Nube."""
+    global _PG_LISTENER_STOP, _PG_LISTENER_THREAD, _PG_LISTENER_URL
+    if not database.es_postgresql():
+        detener_listener_pg()
+        return
+
+    url_actual = database.SQLALCHEMY_DATABASE_URL
+    with _PG_LISTENER_LOCK:
+        if (
+            _PG_LISTENER_THREAD is not None
+            and _PG_LISTENER_THREAD.is_alive()
+            and _PG_LISTENER_URL == url_actual
+        ):
+            return
+        if _PG_LISTENER_STOP is not None:
+            _PG_LISTENER_STOP.set()
+        stop_ev = threading.Event()
+        t = threading.Thread(
+            target=_bucle_listener_pg,
+            args=(url_actual, stop_ev),
+            daemon=True,
+            name="pg-realtime-listener",
+        )
+        _PG_LISTENER_STOP = stop_ev
+        _PG_LISTENER_THREAD = t
+        _PG_LISTENER_URL = url_actual
+        t.start()
 
 
 def invalidar_cache_horarios() -> None:
@@ -317,6 +471,7 @@ def obtener_sync_estado(db: Session) -> Dict[str, Any]:
         dt_iso = dt_val.isoformat() if hasattr(dt_val, "isoformat") else (str(dt_val) if dt_val else None)
         return {
             **estado_conn,
+            "realtime_activo": bool(_PG_LISTENER_CONECTADO and database.es_postgresql()),
             "revision": int(row[0] or 1),
             "ultimo_cambio_en": dt_iso,
             "ultimo_autor": row[2] or "Sistema",
@@ -325,6 +480,7 @@ def obtener_sync_estado(db: Session) -> Dict[str, Any]:
     except Exception:
         return {
             **estado_conn,
+            "realtime_activo": False,
             "revision": 1,
             "ultimo_cambio_en": None,
             "ultimo_autor": "Sistema",
@@ -333,36 +489,81 @@ def obtener_sync_estado(db: Session) -> Dict[str, Any]:
 
 
 def incrementar_revision(resumen: str, autor: Optional[str] = None) -> Optional[int]:
-    """Incrementa la revisión global en 1 solo UPDATE atómico para máxima velocidad en la nube."""
+    """Incrementa la revisión global en 1 UPDATE atómico y dispara NOTIFY real-time en PostgreSQL."""
     try:
         cfg = database.leer_cloud_config()
         autor_final = (autor or cfg.get("usuario_nombre") or "Usuario").strip()[:80]
         resumen_final = (resumen or "Cambio en el sistema")[:190]
         ahora = datetime.utcnow()
+        ahora_iso = ahora.isoformat()
+        es_pg = database.es_postgresql()
+
         with _SYNC_WRITE_LOCK:
             with database.engine.begin() as conn:
-                res = conn.execute(
-                    text(
-                        "UPDATE sync_estado "
-                        "SET revision = COALESCE(revision, 1) + 1, "
-                        "    ultimo_cambio_en = :dt, "
-                        "    ultimo_autor = :autor, "
-                        "    ultimo_resumen = :resumen "
-                        "WHERE id = 1"
-                    ),
-                    {"dt": ahora, "autor": autor_final, "resumen": resumen_final},
-                )
-                if res.rowcount == 0:
-                    conn.execute(
+                nueva_rev: Optional[int] = None
+                if es_pg:
+                    row = conn.execute(
                         text(
-                            "INSERT INTO sync_estado (id, revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen) "
-                            "VALUES (1, 2, :dt, :autor, :resumen)"
+                            "UPDATE sync_estado "
+                            "SET revision = COALESCE(revision, 1) + 1, "
+                            "    ultimo_cambio_en = :dt, "
+                            "    ultimo_autor = :autor, "
+                            "    ultimo_resumen = :resumen "
+                            "WHERE id = 1 "
+                            "RETURNING revision"
+                        ),
+                        {"dt": ahora, "autor": autor_final, "resumen": resumen_final},
+                    ).fetchone()
+                    if row is None:
+                        conn.execute(
+                            text(
+                                "INSERT INTO sync_estado (id, revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen) "
+                                "VALUES (1, 2, :dt, :autor, :resumen)"
+                            ),
+                            {"dt": ahora, "autor": autor_final, "resumen": resumen_final},
+                        )
+                        nueva_rev = 2
+                    else:
+                        nueva_rev = int(row[0])
+
+                    payload_notify = json.dumps(
+                        {
+                            "revision": nueva_rev,
+                            "ultimo_cambio_en": ahora_iso,
+                            "ultimo_autor": autor_final,
+                            "ultimo_resumen": resumen_final,
+                        },
+                        ensure_ascii=False,
+                    )
+                    conn.execute(
+                        text("SELECT pg_notify('horarios_sync', :payload)"),
+                        {"payload": payload_notify},
+                    )
+                else:
+                    res = conn.execute(
+                        text(
+                            "UPDATE sync_estado "
+                            "SET revision = COALESCE(revision, 1) + 1, "
+                            "    ultimo_cambio_en = :dt, "
+                            "    ultimo_autor = :autor, "
+                            "    ultimo_resumen = :resumen "
+                            "WHERE id = 1"
                         ),
                         {"dt": ahora, "autor": autor_final, "resumen": resumen_final},
                     )
-                    return 2
-                row = conn.execute(text("SELECT revision FROM sync_estado WHERE id = 1")).fetchone()
-                return int(row[0]) if row else None
+                    if res.rowcount == 0:
+                        conn.execute(
+                            text(
+                                "INSERT INTO sync_estado (id, revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen) "
+                                "VALUES (1, 2, :dt, :autor, :resumen)"
+                            ),
+                            {"dt": ahora, "autor": autor_final, "resumen": resumen_final},
+                        )
+                        nueva_rev = 2
+                    else:
+                        row = conn.execute(text("SELECT revision FROM sync_estado WHERE id = 1")).fetchone()
+                        nueva_rev = int(row[0]) if row else None
+                return nueva_rev
     except Exception:
         return None
 

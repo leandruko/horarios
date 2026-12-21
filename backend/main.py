@@ -9,6 +9,7 @@ Soporta Básica, Media y EPJA con:
 5. Jornada Diurna y Vespertina para EPJA.
 """
 
+import asyncio
 from typing import List, Optional, Dict, Any
 import uuid
 import threading
@@ -21,7 +22,7 @@ import base64
 import shutil
 import sqlite3
 import tempfile
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +30,7 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session, joinedload
 
 from database import engine, Base, get_db, ejecutar_migraciones
+import database
 import models
 import schemas
 from services.solver import TimetableSolverService
@@ -46,6 +48,7 @@ from services import updater as updater_service
 # Crear las tablas en SQLite y asegurar columnas nuevas
 Base.metadata.create_all(bind=engine)
 ejecutar_migraciones()
+cloud_sync_service.asegurar_listener_pg()
 
 app = FastAPI(
     title="Sistema de Generación de Horarios Escolares (MVP)",
@@ -3505,6 +3508,51 @@ def obtener_estado_sync_nube(db: Session = Depends(get_db)):
     return cloud_sync_service.obtener_sync_estado(db=db)
 
 
+@app.get(
+    "/sistema/sync-stream",
+    tags=["Sincronización Nube"],
+    summary="Canal Server-Sent Events (SSE) en tiempo real alimentado por PostgreSQL LISTEN/NOTIFY",
+)
+async def stream_sync_tiempo_real(request: Request):
+    cloud_sync_service.asegurar_listener_pg()
+    loop = asyncio.get_running_loop()
+    cola = cloud_sync_service.suscribir_sse(loop)
+
+    async def generador_eventos():
+        try:
+            # Enviar estado inicial inmediato
+            db_init = database.SessionLocal()
+            try:
+                inicial = cloud_sync_service.obtener_sync_estado(db=db_init)
+            finally:
+                db_init.close()
+            yield f"data: {json.dumps(inicial, ensure_ascii=False)}\n\n"
+
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    evento = await asyncio.wait_for(cola.get(), timeout=15.0)
+                    yield f"data: {json.dumps(evento, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    # Keep-alive liviano para mantener el canal abierto sin tráfico SQL
+                    yield ": ping\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            cloud_sync_service.desuscribir_sse(cola)
+
+    return StreamingResponse(
+        generador_eventos(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.post(
     "/sistema/nube/probar",
     tags=["Sincronización Nube"],
@@ -3555,6 +3603,7 @@ def conectar_modo_nube(payload: Dict[str, Any]):
         estado = db_mod.reconectar_bd(raw_url)
         cloud_sync_service.invalidar_cache_horarios()
         db_mod.guardar_cloud_config("cloud", raw_url, usuario_nombre)
+        cloud_sync_service.asegurar_listener_pg()
         estado["usuario_nombre"] = usuario_nombre
         return {
             "status": "SUCCESS",
@@ -3585,6 +3634,7 @@ def desconectar_modo_nube(payload: Optional[Dict[str, Any]] = None):
     db_mod.guardar_cloud_config("local", cfg.get("database_url") or "", cfg.get("usuario_nombre") or "")
     estado = db_mod.reconectar_bd(None)
     cloud_sync_service.invalidar_cache_horarios()
+    cloud_sync_service.detener_listener_pg()
     return {
         "status": "SUCCESS",
         "estado": estado,

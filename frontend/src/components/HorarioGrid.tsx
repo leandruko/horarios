@@ -84,6 +84,9 @@ interface HorarioGridProps {
   onVerRecomendaciones?: () => void;
   onNavegarSeccion?: (seccion: string) => void;
   onRecargar?: () => void | Promise<void>;
+  onActualizarHorariosLocal?: (
+    updater: (horarios: HorarioItemDetallado[]) => HorarioItemDetallado[]
+  ) => void;
 }
 
 const DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
@@ -128,6 +131,7 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
   onVerRecomendaciones,
   onNavegarSeccion,
   onRecargar,
+  onActualizarHorariosLocal,
 }) => {
   // Modo de visualización enfocado (evita mostrar los 16 cursos apilados al entrar)
   const [modoVista, setModoVista] = useState<'curso' | 'docente' | 'sala' | 'general'>('curso');
@@ -316,7 +320,25 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     if (ejecutandoMovimiento || ejecutandoUndoRedo) return;
     const valorAnterior = Boolean(item.bloque_fijo);
     const valorNuevo = !valorAnterior;
-    const toastId = toast.loading(valorNuevo ? 'Fijando bloque con candado...' : 'Quitando candado...');
+    const aplicarEstadoLocal = (nuevoVal: boolean) => {
+      if (!onActualizarHorariosLocal) return;
+      onActualizarHorariosLocal((prev) =>
+        prev.map((h) => {
+          if (h.id === item.id) return { ...h, bloque_fijo: nuevoVal };
+          if (
+            item.tipo_actividad === 'ELECTIVO' &&
+            item.banda_electiva_id &&
+            h.banda_electiva_id === item.banda_electiva_id &&
+            h.dia === item.dia &&
+            h.bloque === item.bloque
+          ) {
+            return { ...h, bloque_fijo: nuevoVal };
+          }
+          return h;
+        })
+      );
+    };
+    aplicarEstadoLocal(valorNuevo);
     try {
       setEjecutandoMovimiento(true);
       const res = await fetch(`${apiBaseUrl}/horarios/${item.id}/fijar`, {
@@ -334,11 +356,11 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
         etiqueta: `${valorNuevo ? 'Fijar' : 'Desfijar'} ${item.asignatura || item.titulo}`,
       });
       toast.success(json.message || (valorNuevo ? 'Bloque fijado con candado.' : 'Candado quitado.'), {
-        id: toastId,
+        duration: 2200,
       });
-      if (onRecargar) await onRecargar();
     } catch (err: any) {
-      toast.error(err.message || 'Error al cambiar candado.', { id: toastId });
+      aplicarEstadoLocal(valorAnterior);
+      toast.error(err.message || 'Error al cambiar candado.');
     } finally {
       setEjecutandoMovimiento(false);
     }
@@ -1054,33 +1076,74 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
     }
 
     if (evalRes.estado === 'intercambio' && evalRes.swapItem) {
-      const toastId = toast.loading('Intercambiando bloques...');
+      const swapTarget = evalRes.swapItem;
+      const origDia1 = item.dia;
+      const origBloque1 = item.bloque;
+      const origDia2 = swapTarget.dia;
+      const origBloque2 = swapTarget.bloque;
+
+      // Actualización optimista instantánea (0 ms en pantalla)
+      if (onActualizarHorariosLocal) {
+        onActualizarHorariosLocal((prev) =>
+          prev.map((h) => {
+            if (h.id === item.id) {
+              return { ...h, dia: origDia2, bloque: origBloque2, posicion_anterior_dia: origDia1, posicion_anterior_bloque: origBloque1 };
+            }
+            if (h.id === swapTarget.id) {
+              return { ...h, dia: origDia1, bloque: origBloque1, posicion_anterior_dia: origDia2, posicion_anterior_bloque: origBloque2 };
+            }
+            return h;
+          })
+        );
+      }
+
       try {
         setEjecutandoMovimiento(true);
         const res = await fetch(`${apiBaseUrl}/horarios/intercambiar-bloques`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ horario_id_1: item.id, horario_id_2: evalRes.swapItem.id }),
+          body: JSON.stringify({ horario_id_1: item.id, horario_id_2: swapTarget.id }),
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.detail || 'Error al intercambiar bloques.');
         registrarAccionHistorial({
           tipo: 'INTERCAMBIAR',
           id1: item.id,
-          id2: evalRes.swapItem.id,
-          etiqueta: `Intercambiar ${item.asignatura || item.titulo} ↔ ${evalRes.swapItem.asignatura || evalRes.swapItem.titulo}`,
+          id2: swapTarget.id,
+          etiqueta: `Intercambiar ${item.asignatura || item.titulo} ↔ ${swapTarget.asignatura || swapTarget.titulo}`,
         });
-        toast.success(json.message || 'Bloques intercambiados correctamente.', { id: toastId });
-        if (onRecargar) await onRecargar();
+        toast.success(json.message || 'Bloques intercambiados correctamente.', { duration: 2200 });
+        if (!onActualizarHorariosLocal && onRecargar) await onRecargar();
       } catch (err: any) {
-        toast.error(err.message || 'Error al intercambiar bloques.', { id: toastId });
+        // Revertir cambio optimista si hubo error en el servidor
+        if (onActualizarHorariosLocal) {
+          onActualizarHorariosLocal((prev) =>
+            prev.map((h) => {
+              if (h.id === item.id) return { ...h, dia: origDia1, bloque: origBloque1 };
+              if (h.id === swapTarget.id) return { ...h, dia: origDia2, bloque: origBloque2 };
+              return h;
+            })
+          );
+        }
+        toast.error(err.message || 'Error al intercambiar bloques.');
       } finally {
         setEjecutandoMovimiento(false);
       }
       return;
     }
 
-    const toastId = toast.loading(`Moviendo a ${destDia} ${destBloque.split('(')[0].trim()}...`);
+    const origDia = item.dia;
+    const origBloque = item.bloque;
+    if (onActualizarHorariosLocal) {
+      onActualizarHorariosLocal((prev) =>
+        prev.map((h) =>
+          h.id === item.id
+            ? { ...h, dia: destDia, bloque: destBloque, posicion_anterior_dia: origDia, posicion_anterior_bloque: origBloque }
+            : h
+        )
+      );
+    }
+
     try {
       setEjecutandoMovimiento(true);
       const res = await fetch(`${apiBaseUrl}/horarios/mover-bloque`, {
@@ -1097,16 +1160,21 @@ export const HorarioGrid: React.FC<HorarioGridProps> = ({
       registrarAccionHistorial({
         tipo: 'MOVER',
         horarioId: item.id,
-        desdeDia: item.dia,
-        desdeBloque: item.bloque,
+        desdeDia: origDia,
+        desdeBloque: origBloque,
         haciaDia: destDia,
         haciaBloque: destBloque,
         etiqueta: `Mover ${item.asignatura || item.titulo} a ${destDia}`,
       });
-      toast.success(json.message || 'Bloque movido correctamente.', { id: toastId });
-      if (onRecargar) await onRecargar();
+      toast.success(json.message || 'Bloque movido correctamente.', { duration: 2200 });
+      if (!onActualizarHorariosLocal && onRecargar) await onRecargar();
     } catch (err: any) {
-      toast.error(err.message || 'Error al mover el bloque.', { id: toastId });
+      if (onActualizarHorariosLocal) {
+        onActualizarHorariosLocal((prev) =>
+          prev.map((h) => (h.id === item.id ? { ...h, dia: origDia, bloque: origBloque } : h))
+        );
+      }
+      toast.error(err.message || 'Error al mover el bloque.');
     } finally {
       setEjecutandoMovimiento(false);
     }

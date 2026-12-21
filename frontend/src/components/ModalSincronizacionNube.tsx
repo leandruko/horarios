@@ -23,6 +23,7 @@ import {
 export interface SyncEstadoInfo {
   modo_bd: 'SQLITE' | 'POSTGRESQL';
   conectado_nube: boolean;
+  realtime_activo?: boolean;
   destino: string;
   tiene_config_guardada: boolean;
   usuario_nombre: string;
@@ -396,7 +397,9 @@ export default function ModalSincronizacionNube({
               <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-4 text-xs text-indigo-950 space-y-1.5">
                 <div className="font-extrabold flex items-center gap-1.5 text-indigo-900">
                   <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                  Sincronización automática rápida activa (~1,5 segundos)
+                  {syncEstado?.realtime_activo
+                    ? 'Sincronización Real-Time Instantánea activa (Push PostgreSQL)'
+                    : 'Sincronización automática en vivo activa (sin parpadeos)'}
                 </div>
                 <p className="leading-relaxed">
                   Todo lo que edites aquí (cursos, docentes, cargas, bloques movidos o versiones) se
@@ -610,9 +613,9 @@ export default function ModalSincronizacionNube({
               )}
 
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                <strong>Seguridad:</strong> Tu URI se guarda únicamente en el archivo local{' '}
-                <code>cloud_config.json</code> de tu computador (ignorado por GitHub y protegido al
-                actualizar).
+                <strong>Seguridad y persistencia:</strong> Tu URI se guarda localmente en{' '}
+                <code>cloud_config.json</code> y en tu perfil de Windows (<code>%APPDATA%</code>),
+                así no tendrás que volver a pegarla incluso al actualizar el programa.
               </p>
             </div>
           )}

@@ -10,6 +10,7 @@ interface CentroRecomendacionesProps {
   onGenerarHorarioProfundo?: () => void;
   onRecargar?: () => void | Promise<void>;
   onAbrirReemplazo?: () => void;
+  syncVersion?: number;
 }
 
 export const CentroRecomendaciones: React.FC<CentroRecomendacionesProps> = ({
@@ -18,6 +19,7 @@ export const CentroRecomendaciones: React.FC<CentroRecomendacionesProps> = ({
   onGenerarHorarioProfundo,
   onRecargar,
   onAbrirReemplazo,
+  syncVersion = 0,
 }) => {
   const [data, setData] = useState<RecomendacionesResponse | null>(null);
   const [cargando, setCargando] = useState<boolean>(true);
@@ -47,6 +49,12 @@ export const CentroRecomendaciones: React.FC<CentroRecomendacionesProps> = ({
   useEffect(() => {
     cargarDiagnostico();
   }, [cargarDiagnostico]);
+
+  useEffect(() => {
+    if (syncVersion > 0) {
+      cargarDiagnostico(true);
+    }
+  }, [syncVersion, cargarDiagnostico]);
 
   // Acciones Rápidas con 1 Clic
   const handleCompactarTodasVentanas = async () => {
