@@ -24,7 +24,7 @@ import sqlite3
 import tempfile
 from fastapi import FastAPI, Depends, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import StreamingResponse, Response, FileResponse
+from fastapi.responses import StreamingResponse, Response, FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text as sa_text
@@ -1268,21 +1268,25 @@ def auto_ajustar_y_generar(db: Session = Depends(get_db)):
         auto_rellenar_horas_profesor(p, db)
     db.commit()
 
-    resultado = solver_service.resolver_y_guardar(max_time_seconds=35, auto_completar_jec=True)
-    if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=resultado["message"],
-        )
-    compact_res = solver_service.compactar_ventanas_todos()
-    resultado["total_ventanas_cerradas"] = compact_res.get("total_ventanas_cerradas", 0)
-    resultado["cambios_aplicados"] = cambios
-    if cambios:
-        resultado["message"] = (
-            f"Se corrigieron {len(cambios)} tope(s) automáticamente y se generó el horario ({resultado['status']}):\n• "
-            + "\n• ".join(cambios)
-        )
-    return resultado
+    cloud_sync_service.marcar_generando(True, es_local=True)
+    try:
+        resultado = solver_service.resolver_y_guardar(max_time_seconds=35, auto_completar_jec=True)
+        if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=resultado["message"],
+            )
+        compact_res = solver_service.compactar_ventanas_todos()
+        resultado["total_ventanas_cerradas"] = compact_res.get("total_ventanas_cerradas", 0)
+        resultado["cambios_aplicados"] = cambios
+        if cambios:
+            resultado["message"] = (
+                f"Se corrigieron {len(cambios)} tope(s) automáticamente y se generó el horario ({resultado['status']}):\n• "
+                + "\n• ".join(cambios)
+            )
+        return resultado
+    finally:
+        cloud_sync_service.marcar_generando(False, es_local=True)
 
 
 @app.post(
@@ -1323,18 +1327,22 @@ def auto_configurar_todo(db: Session = Depends(get_db)):
         auto_rellenar_horas_profesor(p, db)
     db.commit()
 
-    resultado = solver_service.resolver_y_guardar(max_time_seconds=35, auto_completar_jec=True)
-    if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=resultado["message"],
-        )
-    compact_res = solver_service.compactar_ventanas_todos()
-    resultado["total_ventanas_cerradas"] = compact_res.get("total_ventanas_cerradas", 0)
-    resultado["cambios_conflictos"] = cambios_conflictos
-    resultado["cambios_jec"] = cambios_jec
-    resultado["message"] = "Colegio autoconfigurado y horario generado exitosamente al 100% sin ventanas."
-    return resultado
+    cloud_sync_service.marcar_generando(True, es_local=True)
+    try:
+        resultado = solver_service.resolver_y_guardar(max_time_seconds=35, auto_completar_jec=True)
+        if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=resultado["message"],
+            )
+        compact_res = solver_service.compactar_ventanas_todos()
+        resultado["total_ventanas_cerradas"] = compact_res.get("total_ventanas_cerradas", 0)
+        resultado["cambios_conflictos"] = cambios_conflictos
+        resultado["cambios_jec"] = cambios_jec
+        resultado["message"] = "Colegio autoconfigurado y horario generado exitosamente al 100% sin ventanas."
+        return resultado
+    finally:
+        cloud_sync_service.marcar_generando(False, es_local=True)
 
 
 trabajos_solver: Dict[str, Dict[str, Any]] = {}
@@ -1346,6 +1354,7 @@ def _ejecutar_solver_background(
     auto_completar_jec: bool,
     autor_solicitud: Optional[str] = None,
 ):
+    cloud_sync_service.marcar_generando(True, autor=autor_solicitud, es_local=True)
     db = database.SessionLocal()
     try:
         trabajos_solver[job_id]["estado"] = "RUNNING"
@@ -1356,11 +1365,13 @@ def _ejecutar_solver_background(
             auto_completar_jec=auto_completar_jec
         )
         if resultado.get("status") not in ("OPTIMAL", "FEASIBLE"):
+            cloud_sync_service.marcar_generando(False, autor=autor_solicitud, es_local=True)
             trabajos_solver[job_id]["estado"] = "ERROR"
             trabajos_solver[job_id]["error"] = resultado.get("message", "No fue posible generar el horario.")
             trabajos_solver[job_id]["resultado"] = resultado
         else:
-            # Invalidar caché en RAM y notificar a todos los PCs vía revisión + pg_notify ANTES de marcar COMPLETED
+            # Liberar candado, invalidar caché y notificar a todos los PCs ANTES de marcar COMPLETED
+            cloud_sync_service.marcar_generando(False, autor=autor_solicitud, es_local=True)
             cloud_sync_service.invalidar_cache_horarios()
             nueva_rev = cloud_sync_service.incrementar_revision(
                 resumen="Generó un nuevo horario completo",
@@ -1371,6 +1382,7 @@ def _ejecutar_solver_background(
             trabajos_solver[job_id]["resultado"] = resultado
             trabajos_solver[job_id]["estado"] = "COMPLETED"
     except Exception as e:
+        cloud_sync_service.marcar_generando(False, autor=autor_solicitud, es_local=True)
         trabajos_solver[job_id]["estado"] = "ERROR"
         trabajos_solver[job_id]["error"] = str(e)
     finally:
@@ -1383,6 +1395,7 @@ def _ejecutar_solver_background(
     tags=["Motor de Horarios"],
 )
 def generar_horario(
+    request: Request,
     tiempo_limite_segundos: int = 35,
     auto_completar_jec: bool = True,
     db: Session = Depends(get_db)
@@ -1393,19 +1406,24 @@ def generar_horario(
     Si auto_completar_jec=True, completa automáticamente cualquier déficit de horas
     para que ningún alumno tenga bloques vacíos antes de su hora oficial de salida.
     """
-    solver_service = TimetableSolverService(db=db)
-    resultado = solver_service.resolver_y_guardar(
-        max_time_seconds=tiempo_limite_segundos,
-        auto_completar_jec=auto_completar_jec
-    )
-
-    if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=resultado["message"],
+    autor_req = request.headers.get("x-usuario-nombre") or None
+    cloud_sync_service.marcar_generando(True, autor=autor_req, es_local=True)
+    try:
+        solver_service = TimetableSolverService(db=db)
+        resultado = solver_service.resolver_y_guardar(
+            max_time_seconds=tiempo_limite_segundos,
+            auto_completar_jec=auto_completar_jec
         )
 
-    return resultado
+        if resultado["status"] not in ("OPTIMAL", "FEASIBLE"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=resultado["message"],
+            )
+
+        return resultado
+    finally:
+        cloud_sync_service.marcar_generando(False, autor=autor_req, es_local=True)
 
 
 @app.post(
@@ -3492,10 +3510,31 @@ def aplicar_actualizacion_sistema(payload: Optional[Dict[str, Any]] = None):
 @app.middleware("http")
 async def sync_revision_middleware(request, call_next):
     """
-    Incrementa automáticamente `sync_estado.revision` cada vez que un usuario realiza
-    un cambio exitoso (POST/PUT/PATCH/DELETE), permitiendo que otro PC conectado a
-    la misma nube Supabase refresque la pantalla automáticamente en segundos.
+    1. Si otro PC está generando un nuevo horario (`generando_activo=True`), bloquea
+       temporalmente las escrituras con HTTP 423 para evitar colisiones o corrupción.
+    2. Tras cada escritura exitosa, incrementa `sync_estado.revision` y dispara `pg_notify`.
     """
+    metodo_pre = request.method.upper()
+    ruta_pre = request.url.path or ""
+    if (
+        metodo_pre in ("POST", "PUT", "PATCH", "DELETE")
+        and not ruta_pre.startswith("/sistema/nube")
+        and not ruta_pre.startswith("/sistema/sync/desbloquear")
+        and not ruta_pre.startswith("/sistema/verificar")
+        and not ruta_pre.startswith("/sistema/aplicar")
+    ):
+        bloqueado, quien = cloud_sync_service.esta_bloqueado_por_otra_generacion()
+        if bloqueado:
+            return JSONResponse(
+                status_code=423,
+                content={
+                    "detail": (
+                        f"{quien} está generando un nuevo horario en este momento. "
+                        "Las modificaciones están pausadas temporalmente hasta que la nueva grilla quede lista."
+                    )
+                },
+            )
+
     response = await call_next(request)
     try:
         metodo = request.method.upper()
@@ -3504,6 +3543,7 @@ async def sync_revision_middleware(request, call_next):
             metodo in ("POST", "PUT", "PATCH", "DELETE")
             and 200 <= response.status_code < 300
             and not ruta.startswith("/sistema/nube")
+            and not ruta.startswith("/sistema/sync/desbloquear")
             and not ruta.startswith("/sistema/verificar")
             and not ruta.startswith("/sistema/aplicar")
             and not ruta.startswith("/generar-horario-async")
@@ -3765,6 +3805,20 @@ def descargar_plantilla_excel(
 )
 def obtener_estado_sync_nube(db: Session = Depends(get_db)):
     return cloud_sync_service.obtener_sync_estado(db=db)
+
+
+@app.post(
+    "/sistema/sync/desbloquear-generacion",
+    tags=["Sincronización Nube"],
+    summary="Libera manualmente el candado global de generación (en caso de cierre inesperado del otro PC)",
+)
+def desbloquear_candado_generacion():
+    estado = cloud_sync_service.marcar_generando(False, es_local=False)
+    return {
+        "status": "SUCCESS",
+        "estado": estado,
+        "message": "Candado de generación liberado. Ya puedes volver a editar.",
+    }
 
 
 @app.get(

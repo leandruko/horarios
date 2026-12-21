@@ -131,9 +131,10 @@ def crear_engine_para_url(url: str):
     return create_engine(
         url,
         pool_pre_ping=False,
-        pool_recycle=240,
-        pool_size=8,
-        max_overflow=8,
+        pool_recycle=180,
+        pool_size=2,
+        max_overflow=1,
+        pool_timeout=15,
         connect_args={
             "connect_timeout": 10,
             "keepalives": 1,
@@ -333,11 +334,22 @@ def ejecutar_migraciones():
             print("Migracion perfiles_horario advertencia:", e)
 
         try:
-            if "sync_estado" in tablas_existentes:
+            cols_sync = _cols("sync_estado")
+            if cols_sync:
+                for col, ddl in [
+                    ("generando_activo", f"BOOLEAN DEFAULT {bool_false}"),
+                    ("generando_por", "VARCHAR(100)"),
+                    ("generando_desde", "TIMESTAMP" if es_pg else "DATETIME"),
+                ]:
+                    if col not in cols_sync:
+                        conn.execute(text(f"ALTER TABLE sync_estado ADD COLUMN {col} {ddl}"))
                 existe_sync = conn.execute(text("SELECT id FROM sync_estado WHERE id = 1")).fetchone()
                 if not existe_sync:
                     conn.execute(
-                        text("INSERT INTO sync_estado (id, revision, ultimo_autor, ultimo_resumen) VALUES (1, 1, 'Sistema', 'Estado inicial')")
+                        text(
+                            f"INSERT INTO sync_estado (id, revision, ultimo_autor, ultimo_resumen, generando_activo) "
+                            f"VALUES (1, 1, 'Sistema', 'Estado inicial', {bool_false})"
+                        )
                     )
         except Exception as e:
             print("Migracion sync_estado advertencia:", e)

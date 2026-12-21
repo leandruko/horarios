@@ -271,8 +271,8 @@ class SalaCompartida(Base):
 
 class SyncEstado(Base):
     """
-    Registro de revisión global para sincronización en vivo entre múltiples PCs
-    conectados a la misma base de datos PostgreSQL en Supabase.
+    Registro de revisión global y candado de generación para sincronización en vivo
+    entre múltiples PCs conectados a la misma base de datos PostgreSQL en Supabase.
     """
     __tablename__ = "sync_estado"
 
@@ -281,3 +281,6 @@ class SyncEstado(Base):
     ultimo_cambio_en = Column(DateTime, default=datetime.utcnow)
     ultimo_autor = Column(String(80), nullable=True, default="Sistema")
     ultimo_resumen = Column(String(200), nullable=True, default="Estado inicial")
+    generando_activo = Column(Boolean, nullable=False, default=False)
+    generando_por = Column(String(100), nullable=True)
+    generando_desde = Column(DateTime, nullable=True)

@@ -26,6 +26,15 @@ _SYNC_WRITE_LOCK = threading.Lock()
 _HORARIOS_CACHE: Dict[str, Any] = {"url": None, "revision": None, "payload": None}
 _BOOTSTRAP_CACHE: Dict[str, Any] = {"url": None, "revision": None, "payload": None}
 
+# Estado en memoria del candado global de generación (evita consultas extra en middleware)
+LOCK_GENERACION_TIMEOUT_SEG = 180
+_GENERANDO_STATE: Dict[str, Any] = {
+    "activo": False,
+    "por": None,
+    "desde_ts": 0.0,
+    "es_local": False,
+}
+
 # Suscriptores SSE activos: lista de tuplas (asyncio.AbstractEventLoop, asyncio.Queue)
 _SSE_LOCK = threading.Lock()
 _SSE_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = []
@@ -125,6 +134,15 @@ def _bucle_listener_pg(url_objetivo: str, stop_event: threading.Event) -> None:
                         payload = json.loads(notify.payload) if notify.payload else {}
                     except Exception:
                         payload = {}
+                    # Actualizar candado de generación en RAM al instante cuando llega por push
+                    if "generando_activo" in payload:
+                        gen_act = bool(payload.get("generando_activo"))
+                        _GENERANDO_STATE["activo"] = gen_act
+                        _GENERANDO_STATE["por"] = payload.get("generando_por") if gen_act else None
+                        _GENERANDO_STATE["desde_ts"] = time.time() if gen_act else 0.0
+                        if not gen_act:
+                            _GENERANDO_STATE["es_local"] = False
+
                     evento = {
                         **database.obtener_estado_conexion(),
                         "realtime_activo": True,
@@ -134,6 +152,9 @@ def _bucle_listener_pg(url_objetivo: str, stop_event: threading.Event) -> None:
                         "ultimo_resumen": payload.get("ultimo_resumen") or "Actualizó el horario",
                         "entidad": payload.get("entidad") or "todo",
                         "delta": payload.get("delta"),
+                        "generando_activo": bool(payload.get("generando_activo", _GENERANDO_STATE["activo"])),
+                        "generando_por": payload.get("generando_por", _GENERANDO_STATE["por"]),
+                        "generando_desde": payload.get("generando_desde"),
                     }
                     publicar_evento_sse(evento)
         except Exception:
@@ -466,31 +487,174 @@ def respaldar_nube_a_sqlite_local() -> Dict[str, Any]:
             pass
 
 
+def _parse_dt(val: Any) -> Optional[datetime]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=None)
+    if isinstance(val, str):
+        txt = val.strip()
+        if not txt:
+            return None
+        try:
+            return datetime.fromisoformat(txt.replace("Z", "+00:00")).replace(tzinfo=None)
+        except Exception:
+            for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+                try:
+                    return datetime.strptime(txt, fmt)
+                except Exception:
+                    pass
+    return None
+
+
+def esta_bloqueado_por_otra_generacion() -> Tuple[bool, Optional[str]]:
+    """Retorna (True, autor) si otro PC está generando el horario y el candado no ha expirado."""
+    if not _GENERANDO_STATE["activo"]:
+        return False, None
+    if _GENERANDO_STATE["es_local"]:
+        return False, None
+    if _GENERANDO_STATE["desde_ts"] and (time.time() - _GENERANDO_STATE["desde_ts"]) > LOCK_GENERACION_TIMEOUT_SEG:
+        _GENERANDO_STATE["activo"] = False
+        _GENERANDO_STATE["por"] = None
+        _GENERANDO_STATE["desde_ts"] = 0.0
+        return False, None
+    return True, _GENERANDO_STATE.get("por") or "Otro usuario"
+
+
+def marcar_generando(
+    activo: bool,
+    autor: Optional[str] = None,
+    es_local: bool = True,
+) -> Dict[str, Any]:
+    """
+    Activa o libera el candado global de generación en `sync_estado` y notifica
+    en tiempo real vía `pg_notify` para pausar ediciones en los demás PCs.
+    """
+    cfg = database.leer_cloud_config()
+    autor_final = (autor or cfg.get("usuario_nombre") or "Otro usuario").strip()[:80]
+    ahora = datetime.utcnow()
+    ahora_iso = ahora.isoformat()
+    es_pg = database.es_postgresql()
+
+    _GENERANDO_STATE["activo"] = bool(activo)
+    _GENERANDO_STATE["por"] = autor_final if activo else None
+    _GENERANDO_STATE["desde_ts"] = time.time() if activo else 0.0
+    _GENERANDO_STATE["es_local"] = bool(activo and es_local)
+
+    rev_actual = 1
+    try:
+        with _SYNC_WRITE_LOCK:
+            with database.engine.begin() as conn:
+                row_r = conn.execute(text("SELECT revision FROM sync_estado WHERE id = 1")).fetchone()
+                rev_actual = int(row_r[0] or 1) if row_r else 1
+                conn.execute(
+                    text(
+                        "UPDATE sync_estado "
+                        "SET generando_activo = :act, "
+                        "    generando_por = :por, "
+                        "    generando_desde = :dt "
+                        "WHERE id = 1"
+                    ),
+                    {
+                        "act": bool(activo),
+                        "por": autor_final if activo else None,
+                        "dt": ahora if activo else None,
+                    },
+                )
+                if es_pg:
+                    notify_obj = {
+                        "revision": rev_actual,
+                        "ultimo_cambio_en": ahora_iso,
+                        "ultimo_autor": autor_final,
+                        "ultimo_resumen": (
+                            f"{autor_final} está generando un nuevo horario..."
+                            if activo
+                            else "Generación finalizada"
+                        ),
+                        "entidad": "lock",
+                        "generando_activo": bool(activo),
+                        "generando_por": autor_final if activo else None,
+                        "generando_desde": ahora_iso if activo else None,
+                    }
+                    conn.execute(
+                        text("SELECT pg_notify('horarios_sync', :payload)"),
+                        {"payload": json.dumps(notify_obj, ensure_ascii=False)},
+                    )
+    except Exception:
+        pass
+
+    evento_local = {
+        **database.obtener_estado_conexion(),
+        "realtime_activo": bool(_PG_LISTENER_CONECTADO and es_pg),
+        "revision": rev_actual,
+        "ultimo_cambio_en": ahora_iso,
+        "ultimo_autor": autor_final,
+        "ultimo_resumen": (
+            f"{autor_final} está generando un nuevo horario..." if activo else "Generación finalizada"
+        ),
+        "entidad": "lock",
+        "generando_activo": bool(activo),
+        "generando_por": autor_final if activo else None,
+        "generando_desde": ahora_iso if activo else None,
+    }
+    publicar_evento_sse(evento_local)
+    return evento_local
+
+
 def obtener_sync_estado(db: Session) -> Dict[str, Any]:
     estado_conn = database.obtener_estado_conexion()
     try:
         row = db.execute(
-            text("SELECT revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen FROM sync_estado WHERE id = 1")
+            text(
+                "SELECT revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen, "
+                "       generando_activo, generando_por, generando_desde "
+                "FROM sync_estado WHERE id = 1"
+            )
         ).fetchone()
         if not row:
             ahora = datetime.utcnow()
             db.execute(
                 text(
-                    "INSERT INTO sync_estado (id, revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen) "
-                    "VALUES (1, 1, :dt, 'Sistema', 'Estado inicial')"
+                    "INSERT INTO sync_estado (id, revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen, generando_activo) "
+                    "VALUES (1, 1, :dt, 'Sistema', 'Estado inicial', FALSE)"
                 ),
                 {"dt": ahora},
             )
             db.commit()
             return {
                 **estado_conn,
+                "realtime_activo": bool(_PG_LISTENER_CONECTADO and database.es_postgresql()),
                 "revision": 1,
                 "ultimo_cambio_en": ahora.isoformat(),
                 "ultimo_autor": "Sistema",
                 "ultimo_resumen": "Estado inicial",
+                "generando_activo": False,
+                "generando_por": None,
+                "generando_desde": None,
             }
         dt_val = row[1]
         dt_iso = dt_val.isoformat() if hasattr(dt_val, "isoformat") else (str(dt_val) if dt_val else None)
+        gen_activo = bool(row[4]) if len(row) > 4 and row[4] is not None else False
+        gen_por = row[5] if len(row) > 5 else None
+        gen_desde_dt = _parse_dt(row[6]) if len(row) > 6 else None
+
+        # Expiración automática de seguridad tras 3 minutos (por si el otro PC se apagó en medio)
+        if gen_activo and gen_desde_dt is not None:
+            edad_seg = (datetime.utcnow() - gen_desde_dt).total_seconds()
+            if edad_seg > LOCK_GENERACION_TIMEOUT_SEG:
+                gen_activo = False
+                gen_por = None
+                gen_desde_dt = None
+
+        # Sincronizar caché en memoria del candado
+        _GENERANDO_STATE["activo"] = gen_activo
+        _GENERANDO_STATE["por"] = gen_por if gen_activo else None
+        if gen_activo and not _GENERANDO_STATE["desde_ts"]:
+            _GENERANDO_STATE["desde_ts"] = time.time()
+        elif not gen_activo:
+            _GENERANDO_STATE["desde_ts"] = 0.0
+            _GENERANDO_STATE["es_local"] = False
+
         return {
             **estado_conn,
             "realtime_activo": bool(_PG_LISTENER_CONECTADO and database.es_postgresql()),
@@ -498,6 +662,9 @@ def obtener_sync_estado(db: Session) -> Dict[str, Any]:
             "ultimo_cambio_en": dt_iso,
             "ultimo_autor": row[2] or "Sistema",
             "ultimo_resumen": row[3] or "",
+            "generando_activo": gen_activo,
+            "generando_por": gen_por,
+            "generando_desde": gen_desde_dt.isoformat() if gen_desde_dt else None,
         }
     except Exception:
         return {
@@ -507,6 +674,9 @@ def obtener_sync_estado(db: Session) -> Dict[str, Any]:
             "ultimo_cambio_en": None,
             "ultimo_autor": "Sistema",
             "ultimo_resumen": "",
+            "generando_activo": False,
+            "generando_por": None,
+            "generando_desde": None,
         }
 
 
@@ -559,6 +729,8 @@ def incrementar_revision(
                         "ultimo_autor": autor_final,
                         "ultimo_resumen": resumen_final,
                         "entidad": entidad or "todo",
+                        "generando_activo": bool(_GENERANDO_STATE["activo"]),
+                        "generando_por": _GENERANDO_STATE["por"],
                     }
                     if delta is not None:
                         notify_obj["delta"] = delta

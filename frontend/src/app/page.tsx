@@ -28,6 +28,7 @@ import {
   PlayCircle,
   Cloud,
   CloudOff,
+  Lock,
 } from 'lucide-react';
 import HorarioGrid from '../components/HorarioGrid';
 import DashboardGestion, { PasoFlujo, ResumenConfigSidebar } from '../components/DashboardGestion';
@@ -207,6 +208,8 @@ export default function Home() {
   const [mostrarAyuda, setMostrarAyuda] = useState<boolean>(false);
   const [syncEstado, setSyncEstado] = useState<SyncEstadoInfo | null>(null);
   const [syncVersionKey, setSyncVersionKey] = useState<number>(0);
+  const [generandoLocalmente, setGenerandoLocalmente] = useState<boolean>(false);
+  const [desbloqueandoCandado, setDesbloqueandoCandado] = useState<boolean>(false);
   const ultimaRevisionRef = useRef<number | null>(null);
 
   // Lanzar el tour interactivo con foco real (driver.js) automáticamente la primera vez en un PC nuevo
@@ -515,6 +518,7 @@ export default function Home() {
     const toastId = toast.loading('Ajustando topes automáticamente y regenerando horario...');
     try {
       setLoading(true);
+      setGenerandoLocalmente(true);
       const res = await fetch(`${API_BASE}/auto-ajustar-conflictos`, { method: 'POST' });
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
@@ -530,6 +534,7 @@ export default function Home() {
     } catch (err: any) {
       toast.error(err.message || 'Error al auto-ajustar conflictos.', { id: toastId, duration: 6000 });
     } finally {
+      setGenerandoLocalmente(false);
       setLoading(false);
     }
   };
@@ -539,6 +544,7 @@ export default function Home() {
     const toastId = toast.loading('Autoconfigurando colegio (horas no lectivas, topes y jornada JEC) y resolviendo horario...');
     try {
       setLoading(true);
+      setGenerandoLocalmente(true);
       const res = await fetch(`${API_BASE}/auto-configurar-todo`, { method: 'POST' });
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
@@ -554,6 +560,7 @@ export default function Home() {
     } catch (err: any) {
       toast.error(err.message || 'Error al autoconfigurar.', { id: toastId, duration: 6000 });
     } finally {
+      setGenerandoLocalmente(false);
       setLoading(false);
     }
   };
@@ -610,6 +617,7 @@ export default function Home() {
     const toastId = toast.loading('Calculando combinación óptima de horarios con Google OR-Tools...');
     try {
       setLoading(true);
+      setGenerandoLocalmente(true);
       const res = await fetch(`${API_BASE}/generar-horario`, { method: 'POST' });
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
@@ -626,6 +634,7 @@ export default function Home() {
       toast.dismiss(toastId);
       mostrarToastConflicto(err.message || 'Error al conectar con la API de optimización.');
     } finally {
+      setGenerandoLocalmente(false);
       setLoading(false);
     }
   };
@@ -635,9 +644,11 @@ export default function Home() {
     const toastId = toast.loading('Iniciando exploración profunda de combinaciones (1 minuto)...');
     try {
       setLoading(true);
+      setGenerandoLocalmente(true);
       const res = await fetch(`${API_BASE}/generar-horario-async?segundos=60`, { method: 'POST' });
       if (!res.ok) {
-        throw new Error('No se pudo iniciar la optimización asíncrona.');
+        const errJ = await res.json().catch(() => ({}));
+        throw new Error(errJ.detail || 'No se pudo iniciar la optimización asíncrona.');
       }
       const { job_id } = await res.json();
       const startTime = Date.now();
@@ -661,18 +672,22 @@ export default function Home() {
               clearInterval(interval);
               if (statusJson.revision) {
                 ultimaRevisionRef.current = statusJson.revision;
-                setSyncEstado((prev) => (prev ? { ...prev, revision: statusJson.revision } : prev));
+                setSyncEstado((prev) =>
+                  prev ? { ...prev, revision: statusJson.revision, generando_activo: false, generando_por: null } : prev
+                );
               }
               setData(statusJson.resultado);
               toast.success('¡Optimización profunda completada y sincronizada en la nube!', {
                 id: toastId,
                 duration: 5500,
               });
+              setGenerandoLocalmente(false);
               setLoading(false);
               navegarA('grilla');
               resolve();
             } else if (statusJson.estado === 'ERROR') {
               clearInterval(interval);
+              setGenerandoLocalmente(false);
               setLoading(false);
               toast.dismiss(toastId);
               mostrarToastConflicto(statusJson.error || 'Error durante la optimización.');
@@ -684,10 +699,31 @@ export default function Home() {
         }, 2000);
       });
     } catch (err: any) {
+      setGenerandoLocalmente(false);
       setLoading(false);
       toast.error(err.message || 'Error al conectar con el optimizador.', { id: toastId });
     }
   };
+
+  const handleDesbloquearCandado = async () => {
+    try {
+      setDesbloqueandoCandado(true);
+      const res = await fetch(`${API_BASE}/sistema/sync/desbloquear-generacion`, { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.detail || 'No se pudo desbloquear.');
+      setSyncEstado((prev) => (prev ? { ...prev, generando_activo: false, generando_por: null } : prev));
+      toast.success(json.message || 'Candado liberado.');
+      fetchHorarios(true);
+    } catch (err: any) {
+      toast.error(err.message || 'Error al liberar el candado.');
+    } finally {
+      setDesbloqueandoCandado(false);
+    }
+  };
+
+  const bloqueadoPorOtraGeneracion = Boolean(
+    syncEstado?.conectado_nube && syncEstado?.generando_activo && !generandoLocalmente
+  );
 
   // Cargar datos demo (protegido con confirmación desde el menú Utilidades)
   const handleSeedDemo = async () => {
@@ -1289,6 +1325,44 @@ export default function Home() {
           )}
         </main>
       </div>
+
+      {/* Bloqueo Global en Vivo cuando otro PC está generando un nuevo horario */}
+      {bloqueadoPorOtraGeneracion && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-indigo-200 max-w-md w-full p-6 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-200 mx-auto flex items-center justify-center relative">
+              <Lock className="w-6 h-6 text-indigo-600" />
+              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-400 animate-ping" />
+              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-500" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-extrabold text-slate-900">
+                {syncEstado?.generando_por || 'Otro usuario'} está generando un nuevo horario
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Las modificaciones en este PC están pausadas temporalmente para evitar conflictos en la base de datos.
+                Apenas termine, la nueva grilla aparecerá automáticamente aquí.
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-2 text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-xl py-2.5 px-4">
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>Esperando la nueva grilla en tiempo real...</span>
+            </div>
+            <div className="pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={desbloqueandoCandado}
+                onClick={handleDesbloquearCandado}
+                className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 underline cursor-pointer disabled:opacity-50"
+              >
+                {desbloqueandoCandado
+                  ? 'Liberando candado...'
+                  : '¿El otro PC se cerró inesperadamente? Desbloquear manualmente'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Sincronización en Vivo con Supabase */}
       <ModalSincronizacionNube

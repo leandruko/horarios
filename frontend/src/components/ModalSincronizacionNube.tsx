@@ -34,6 +34,9 @@ export interface SyncEstadoInfo {
   ultimo_resumen?: string;
   entidad?: string;
   delta?: Record<string, any> | null;
+  generando_activo?: boolean;
+  generando_por?: string | null;
+  generando_desde?: string | null;
 }
 
 interface PruebaConexionResult {
