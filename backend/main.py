@@ -25,6 +25,7 @@ from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session, joinedload
 
 from database import engine, Base, get_db, ejecutar_migraciones
@@ -1434,7 +1435,19 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
     """
     Obtiene el horario generado persistido en la base de datos con tipificación
     de actividades (Clase Regular, Co-Docencia, AR, Electivo, Colaborativo, Ley 20.903).
+    Usa caché en RAM vinculado a `sync_estado.revision` para máxima velocidad en la nube.
     """
+    rev_actual = None
+    try:
+        r_rev = db.execute(sa_text("SELECT revision FROM sync_estado WHERE id = 1")).fetchone()
+        if r_rev and r_rev[0] is not None:
+            rev_actual = int(r_rev[0])
+            cached = cloud_sync_service.obtener_cache_horarios(rev_actual)
+            if cached is not None:
+                return cached
+    except Exception:
+        rev_actual = None
+
     horarios_db = db.query(models.HorarioGenerado).all()
     profs_dict = {p.id: p for p in db.query(models.Profesor).all()}
     cursos_dict = {c.id: c for c in db.query(models.Curso).all()}
@@ -1506,13 +1519,16 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
             "profesores_nombres": profesores_nombres,
         })
 
-    return {
+    respuesta = {
         "status": "OPTIMAL" if horarios_detallados else "EMPTY",
         "message": f"Se obtuvieron {len(horarios_detallados)} asignaciones.",
         "total_bloques_programados": len(horarios_detallados),
         "total_cargas": len(cargas_dict) + len(bandas_dict),
         "horarios": horarios_detallados,
     }
+    if rev_actual is not None:
+        cloud_sync_service.guardar_cache_horarios(rev_actual, respuesta)
+    return respuesta
 
 
 def validar_conflicto_profesor(
@@ -3179,34 +3195,47 @@ def poblar_datos_de_prueba(db: Session = Depends(get_db)):
 
 @app.get("/stats", response_model=schemas.ResumenEstadisticas, tags=["Utilidades"])
 def obtener_estadisticas(db: Session = Depends(get_db)):
-    """Métricas agregadas del colegio para el Dashboard."""
-    profs = db.query(models.Profesor).all()
-    cursos = db.query(models.Curso).all()
-    cargas = db.query(models.CargaAcademica).all()
-    bandas = db.query(models.BandaElectiva).all()
-    grupos = db.query(models.GrupoColaborativo).all()
-    horarios_count = db.query(models.HorarioGenerado).count()
-
-    total_demandados = sum((c.bloques_totales or c.bloques_requeridos or 0) for c in cargas)
-    total_demandados += sum((b.bloques_semanales or 0) for b in bandas)
-    cargas_pie_count = sum(1 for c in cargas if (c.requiere_pie or c.bloques_co_docencia > 0))
+    """Métricas agregadas del colegio para el Dashboard en 1 sola consulta SQL (alta velocidad en la nube)."""
+    row = db.execute(
+        sa_text(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM profesores) AS total_profesores,
+                (SELECT COUNT(*) FROM profesores WHERE tipo = 'Regular') AS profesores_regulares,
+                (SELECT COUNT(*) FROM profesores WHERE tipo = 'PIE') AS profesores_pie,
+                (SELECT COUNT(*) FROM cursos) AS total_cursos,
+                (SELECT COUNT(*) FROM cursos WHERE nivel = 'Parvularia') AS cursos_parvularia,
+                (SELECT COUNT(*) FROM cursos WHERE nivel = 'Basica') AS cursos_basica,
+                (SELECT COUNT(*) FROM cursos WHERE nivel = 'Media') AS cursos_media,
+                (SELECT COUNT(*) FROM cursos WHERE nivel = 'EPJA') AS cursos_epja,
+                (SELECT COUNT(*) FROM materias) AS total_materias,
+                (SELECT COUNT(*) FROM cargas_academicas) AS total_cargas,
+                (SELECT COUNT(*) FROM cargas_academicas WHERE requiere_pie = TRUE OR COALESCE(bloques_co_docencia, 0) > 0) AS cargas_pie,
+                (SELECT COUNT(*) FROM bandas_electivas) AS total_bandas_electivas,
+                (SELECT COUNT(*) FROM grupos_colaborativos) AS total_grupos_colaborativos,
+                COALESCE((SELECT SUM(COALESCE(bloques_totales, 0)) FROM cargas_academicas), 0)
+                  + COALESCE((SELECT SUM(COALESCE(bloques_semanales, 0)) FROM bandas_electivas), 0) AS total_bloques_demandados,
+                (SELECT COUNT(*) FROM horarios_generados) AS total_bloques_programados
+            """
+        )
+    ).fetchone()
 
     return {
-        "total_profesores": len(profs),
-        "profesores_regulares": sum(1 for p in profs if p.tipo == "Regular"),
-        "profesores_pie": sum(1 for p in profs if p.tipo == "PIE"),
-        "total_cursos": len(cursos),
-        "cursos_parvularia": sum(1 for c in cursos if c.nivel == "Parvularia"),
-        "cursos_basica": sum(1 for c in cursos if c.nivel == "Basica"),
-        "cursos_media": sum(1 for c in cursos if c.nivel == "Media"),
-        "cursos_epja": sum(1 for c in cursos if c.nivel == "EPJA"),
-        "total_materias": db.query(models.Materia).count(),
-        "total_cargas": len(cargas),
-        "cargas_pie": cargas_pie_count,
-        "total_bandas_electivas": len(bandas),
-        "total_grupos_colaborativos": len(grupos),
-        "total_bloques_demandados": total_demandados,
-        "total_bloques_programados": horarios_count,
+        "total_profesores": int(row[0] or 0),
+        "profesores_regulares": int(row[1] or 0),
+        "profesores_pie": int(row[2] or 0),
+        "total_cursos": int(row[3] or 0),
+        "cursos_parvularia": int(row[4] or 0),
+        "cursos_basica": int(row[5] or 0),
+        "cursos_media": int(row[6] or 0),
+        "cursos_epja": int(row[7] or 0),
+        "total_materias": int(row[8] or 0),
+        "total_cargas": int(row[9] or 0),
+        "cargas_pie": int(row[10] or 0),
+        "total_bandas_electivas": int(row[11] or 0),
+        "total_grupos_colaborativos": int(row[12] or 0),
+        "total_bloques_demandados": int(row[13] or 0),
+        "total_bloques_programados": int(row[14] or 0),
     }
 
 
@@ -3283,7 +3312,7 @@ async def sync_revision_middleware(request, call_next):
                 ("/sistema/importar-excel", "Importó datos desde Excel"),
             ]
             resumen = next((txt for pref, txt in etiquetas if pref in ruta), f"Actualizó {ruta}")
-            cloud_sync_service.incrementar_revision(resumen=resumen, autor=autor)
+            cloud_sync_service.incrementar_revision_async(resumen=resumen, autor=autor)
     except Exception:
         pass
     return response
@@ -3524,6 +3553,7 @@ def conectar_modo_nube(payload: Dict[str, Any]):
         raise HTTPException(status_code=400, detail="Ingresa la URI de conexión de Supabase (Session Pooler).")
     try:
         estado = db_mod.reconectar_bd(raw_url)
+        cloud_sync_service.invalidar_cache_horarios()
         db_mod.guardar_cloud_config("cloud", raw_url, usuario_nombre)
         estado["usuario_nombre"] = usuario_nombre
         return {
@@ -3554,6 +3584,7 @@ def desconectar_modo_nube(payload: Optional[Dict[str, Any]] = None):
     cfg = db_mod.leer_cloud_config()
     db_mod.guardar_cloud_config("local", cfg.get("database_url") or "", cfg.get("usuario_nombre") or "")
     estado = db_mod.reconectar_bd(None)
+    cloud_sync_service.invalidar_cache_horarios()
     return {
         "status": "SUCCESS",
         "estado": estado,

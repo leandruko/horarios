@@ -262,12 +262,12 @@ export default function Home() {
   }, []);
 
   // Cargar horario actual y conteos iniciales del sidebar al abrir
-  const fetchHorarios = useCallback(async () => {
+  const fetchHorarios = useCallback(async (silencioso = false) => {
     try {
-      setLoading(true);
+      if (!silencioso) setLoading(true);
       const [resHor, resStats] = await Promise.all([
-        fetch(`${API_BASE}/horarios`),
-        fetch(`${API_BASE}/stats`),
+        fetch(`${API_BASE}/horarios`, { cache: 'no-store' }),
+        fetch(`${API_BASE}/stats`, { cache: 'no-store' }),
       ]);
       if (resHor.ok) {
         const json: GenerarHorarioResponse = await resHor.json();
@@ -287,7 +287,7 @@ export default function Home() {
     } catch (err: any) {
       console.warn('Backend aún no disponible o sin horario generado:', err.message);
     } finally {
-      setLoading(false);
+      if (!silencioso) setLoading(false);
     }
   }, []);
 
@@ -308,13 +308,15 @@ export default function Home() {
       .catch(() => {});
   }, []);
 
-  // Auto-sincronización en vivo cada 6 segundos cuando está conectado a Supabase
+  // Auto-sincronización rápida en vivo (cada 1,5 s + al volver a enfocar la ventana) cuando está en Supabase
   useEffect(() => {
     if (!syncEstado?.conectado_nube) return;
     let cancelado = false;
+    let enCurso = false;
 
     const revisarCambiosNube = async () => {
-      if (cancelado || (typeof document !== 'undefined' && document.hidden)) return;
+      if (cancelado || enCurso || (typeof document !== 'undefined' && document.hidden)) return;
+      enCurso = true;
       try {
         const res = await fetch(`${API_BASE}/sistema/sync-estado`, { cache: 'no-store' });
         if (!res.ok || cancelado) return;
@@ -325,19 +327,20 @@ export default function Home() {
           ultimaRevisionRef.current = nuevo.revision;
           setSyncEstado(nuevo);
 
-          // Refrescar horarios y métricas del sidebar en segundo plano
-          fetchHorarios();
-
           const miNombre = (syncEstado.usuario_nombre || '').trim().toLowerCase();
           const autorCambio = (nuevo.ultimo_autor || '').trim().toLowerCase();
           const esOtroUsuario = !miNombre || !autorCambio || miNombre !== autorCambio;
+
+          // Refrescar datos en segundo plano sin bloquear botones ni parpadear
+          fetchHorarios(true);
 
           const activeTag =
             typeof document !== 'undefined' ? document.activeElement?.tagName?.toUpperCase() : '';
           const escribiendoEnFormulario =
             activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
 
-          if (!escribiendoEnFormulario) {
+          // Solo remonta vistas secundarias si el cambio vino de otro PC y no estás escribiendo
+          if (esOtroUsuario && !escribiendoEnFormulario) {
             setSyncVersionKey((k) => k + 1);
           }
 
@@ -346,7 +349,7 @@ export default function Home() {
               `Sincronizado: ${nuevo.ultimo_autor || 'Otro PC'} — ${
                 nuevo.ultimo_resumen || 'Actualizó el horario'
               }`,
-              { icon: '☁️', duration: 3500 }
+              { icon: '☁️', duration: 3000 }
             );
           }
         } else {
@@ -354,14 +357,26 @@ export default function Home() {
           setSyncEstado(nuevo);
         }
       } catch {
-        // Red temporalmente caída; reintentará en el próximo tick
+        // Red temporalmente caída; reintentará en el próximo ciclo
+      } finally {
+        enCurso = false;
       }
     };
 
-    const timer = window.setInterval(revisarCambiosNube, 6000);
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        revisarCambiosNube();
+      }
+    };
+
+    const timer = window.setInterval(revisarCambiosNube, 1500);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       cancelado = true;
       window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, [syncEstado?.conectado_nube, syncEstado?.usuario_nombre, fetchHorarios]);
 
@@ -1074,7 +1089,7 @@ export default function Home() {
               <DatabaseEditor
                 key={`db-${syncVersionKey}`}
                 apiBaseUrl={API_BASE}
-                onDataChange={fetchHorarios}
+                onDataChange={() => fetchHorarios(true)}
                 onGenerarHorario={handleGenerarHorario}
               />
             </div>
@@ -1102,7 +1117,7 @@ export default function Home() {
                 };
                 navegarA(mapa[sec] || 'grilla');
               }}
-              onRecargar={fetchHorarios}
+              onRecargar={() => fetchHorarios(true)}
             />
           ) : seccion === 'ventanas' ? (
             <AuditoriaVentanas
@@ -1110,7 +1125,7 @@ export default function Home() {
               data={data}
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
-              onRecargar={fetchHorarios}
+              onRecargar={() => fetchHorarios(true)}
             />
           ) : seccion === 'normativa' ? (
             <AuditoriaNormativa
@@ -1124,7 +1139,7 @@ export default function Home() {
               apiBaseUrl={API_BASE}
               onIrAGrilla={() => navegarA('grilla')}
               onGenerarHorarioProfundo={handleGenerarHorarioProfundo}
-              onRecargar={fetchHorarios}
+              onRecargar={() => fetchHorarios(true)}
               onAbrirReemplazo={() => navegarA('grilla')}
             />
           )}

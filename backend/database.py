@@ -33,6 +33,7 @@ else:
 LOCAL_DB_PATH = os.path.join(BASE_DIR, "horarios.db")
 LOCAL_SQLITE_URL = f"sqlite:///{LOCAL_DB_PATH}"
 CLOUD_CONFIG_PATH = os.path.join(BASE_DIR, "cloud_config.json")
+_CLOUD_CONFIG_CACHE: Optional[Dict[str, Any]] = None
 
 
 def normalizar_database_url(raw_url: str) -> str:
@@ -52,20 +53,27 @@ def normalizar_database_url(raw_url: str) -> str:
     return url
 
 
-def leer_cloud_config() -> Dict[str, Any]:
-    """Lee la configuración local de nube (cloud_config.json, ignorado por git)."""
+def leer_cloud_config(forzar_disco: bool = False) -> Dict[str, Any]:
+    """Lee la configuración local de nube (cloud_config.json, cacheada en RAM)."""
+    global _CLOUD_CONFIG_CACHE
+    if _CLOUD_CONFIG_CACHE is not None and not forzar_disco:
+        return dict(_CLOUD_CONFIG_CACHE)
     if os.path.exists(CLOUD_CONFIG_PATH):
         try:
             with open(CLOUD_CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, dict):
-                    return data
+                    _CLOUD_CONFIG_CACHE = dict(data)
+                    return dict(data)
         except Exception:
             pass
-    return {"modo": "local", "database_url": "", "usuario_nombre": ""}
+    default_cfg = {"modo": "local", "database_url": "", "usuario_nombre": ""}
+    _CLOUD_CONFIG_CACHE = dict(default_cfg)
+    return default_cfg
 
 
 def guardar_cloud_config(modo: str, database_url: str = "", usuario_nombre: str = "") -> None:
+    global _CLOUD_CONFIG_CACHE
     payload = {
         "modo": "cloud" if modo == "cloud" else "local",
         "database_url": (database_url or "").strip(),
@@ -73,6 +81,7 @@ def guardar_cloud_config(modo: str, database_url: str = "", usuario_nombre: str 
     }
     with open(CLOUD_CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+    _CLOUD_CONFIG_CACHE = dict(payload)
 
 
 def _resolver_url_inicial() -> str:
@@ -100,11 +109,17 @@ def crear_engine_para_url(url: str):
 
     return create_engine(
         url,
-        pool_pre_ping=True,
-        pool_recycle=280,
-        pool_size=5,
-        max_overflow=5,
-        connect_args={"connect_timeout": 10},
+        pool_pre_ping=False,
+        pool_recycle=240,
+        pool_size=8,
+        max_overflow=8,
+        connect_args={
+            "connect_timeout": 10,
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 5,
+        },
     )
 
 

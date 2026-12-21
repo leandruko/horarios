@@ -396,7 +396,7 @@ export default function ModalSincronizacionNube({
               <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-4 text-xs text-indigo-950 space-y-1.5">
                 <div className="font-extrabold flex items-center gap-1.5 text-indigo-900">
                   <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                  Sincronización automática activa cada 6 segundos
+                  Sincronización automática rápida activa (~1,5 segundos)
                 </div>
                 <p className="leading-relaxed">
                   Todo lo que edites aquí (cursos, docentes, cargas, bloques movidos o versiones) se

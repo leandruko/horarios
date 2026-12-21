@@ -9,6 +9,7 @@ Sincronización en vivo y migración SQLite <-> Supabase PostgreSQL para el modo
 
 import os
 import shutil
+import threading
 from datetime import datetime
 from typing import Any, Dict, Optional
 from sqlalchemy import inspect, text
@@ -16,6 +17,31 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import database
 import models
+
+_SYNC_WRITE_LOCK = threading.Lock()
+_HORARIOS_CACHE: Dict[str, Any] = {"url": None, "revision": None, "payload": None}
+
+
+def invalidar_cache_horarios() -> None:
+    _HORARIOS_CACHE["url"] = None
+    _HORARIOS_CACHE["revision"] = None
+    _HORARIOS_CACHE["payload"] = None
+
+
+def obtener_cache_horarios(revision: int) -> Optional[Dict[str, Any]]:
+    if (
+        _HORARIOS_CACHE["payload"] is not None
+        and _HORARIOS_CACHE["url"] == database.SQLALCHEMY_DATABASE_URL
+        and _HORARIOS_CACHE["revision"] == revision
+    ):
+        return _HORARIOS_CACHE["payload"]
+    return None
+
+
+def guardar_cache_horarios(revision: int, payload: Dict[str, Any]) -> None:
+    _HORARIOS_CACHE["url"] = database.SQLALCHEMY_DATABASE_URL
+    _HORARIOS_CACHE["revision"] = revision
+    _HORARIOS_CACHE["payload"] = payload
 
 TABLAS_EN_ORDEN = [
     models.Profesor.__table__,
@@ -267,24 +293,34 @@ def respaldar_nube_a_sqlite_local() -> Dict[str, Any]:
 def obtener_sync_estado(db: Session) -> Dict[str, Any]:
     estado_conn = database.obtener_estado_conexion()
     try:
-        reg = db.query(models.SyncEstado).filter(models.SyncEstado.id == 1).first()
-        if not reg:
-            reg = models.SyncEstado(
-                id=1,
-                revision=1,
-                ultimo_cambio_en=datetime.utcnow(),
-                ultimo_autor="Sistema",
-                ultimo_resumen="Estado inicial",
+        row = db.execute(
+            text("SELECT revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen FROM sync_estado WHERE id = 1")
+        ).fetchone()
+        if not row:
+            ahora = datetime.utcnow()
+            db.execute(
+                text(
+                    "INSERT INTO sync_estado (id, revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen) "
+                    "VALUES (1, 1, :dt, 'Sistema', 'Estado inicial')"
+                ),
+                {"dt": ahora},
             )
-            db.add(reg)
             db.commit()
-            db.refresh(reg)
+            return {
+                **estado_conn,
+                "revision": 1,
+                "ultimo_cambio_en": ahora.isoformat(),
+                "ultimo_autor": "Sistema",
+                "ultimo_resumen": "Estado inicial",
+            }
+        dt_val = row[1]
+        dt_iso = dt_val.isoformat() if hasattr(dt_val, "isoformat") else (str(dt_val) if dt_val else None)
         return {
             **estado_conn,
-            "revision": int(reg.revision or 1),
-            "ultimo_cambio_en": reg.ultimo_cambio_en.isoformat() if reg.ultimo_cambio_en else None,
-            "ultimo_autor": reg.ultimo_autor or "Sistema",
-            "ultimo_resumen": reg.ultimo_resumen or "",
+            "revision": int(row[0] or 1),
+            "ultimo_cambio_en": dt_iso,
+            "ultimo_autor": row[2] or "Sistema",
+            "ultimo_resumen": row[3] or "",
         }
     except Exception:
         return {
@@ -297,30 +333,46 @@ def obtener_sync_estado(db: Session) -> Dict[str, Any]:
 
 
 def incrementar_revision(resumen: str, autor: Optional[str] = None) -> Optional[int]:
-    """Incrementa la revisión global tras cualquier cambio de datos para sincronizar otros PCs."""
+    """Incrementa la revisión global en 1 solo UPDATE atómico para máxima velocidad en la nube."""
     try:
         cfg = database.leer_cloud_config()
         autor_final = (autor or cfg.get("usuario_nombre") or "Usuario").strip()[:80]
-        db = database.SessionLocal()
-        try:
-            reg = db.query(models.SyncEstado).filter(models.SyncEstado.id == 1).first()
-            if not reg:
-                reg = models.SyncEstado(
-                    id=1,
-                    revision=2,
-                    ultimo_cambio_en=datetime.utcnow(),
-                    ultimo_autor=autor_final,
-                    ultimo_resumen=resumen[:190],
+        resumen_final = (resumen or "Cambio en el sistema")[:190]
+        ahora = datetime.utcnow()
+        with _SYNC_WRITE_LOCK:
+            with database.engine.begin() as conn:
+                res = conn.execute(
+                    text(
+                        "UPDATE sync_estado "
+                        "SET revision = COALESCE(revision, 1) + 1, "
+                        "    ultimo_cambio_en = :dt, "
+                        "    ultimo_autor = :autor, "
+                        "    ultimo_resumen = :resumen "
+                        "WHERE id = 1"
+                    ),
+                    {"dt": ahora, "autor": autor_final, "resumen": resumen_final},
                 )
-                db.add(reg)
-            else:
-                reg.revision = int(reg.revision or 1) + 1
-                reg.ultimo_cambio_en = datetime.utcnow()
-                reg.ultimo_autor = autor_final
-                reg.ultimo_resumen = resumen[:190]
-            db.commit()
-            return int(reg.revision)
-        finally:
-            db.close()
+                if res.rowcount == 0:
+                    conn.execute(
+                        text(
+                            "INSERT INTO sync_estado (id, revision, ultimo_cambio_en, ultimo_autor, ultimo_resumen) "
+                            "VALUES (1, 2, :dt, :autor, :resumen)"
+                        ),
+                        {"dt": ahora, "autor": autor_final, "resumen": resumen_final},
+                    )
+                    return 2
+                row = conn.execute(text("SELECT revision FROM sync_estado WHERE id = 1")).fetchone()
+                return int(row[0]) if row else None
     except Exception:
         return None
+
+
+def incrementar_revision_async(resumen: str, autor: Optional[str] = None) -> None:
+    """Ejecuta el incremento de revisión en segundo plano para no retrasar la respuesta al usuario."""
+    invalidar_cache_horarios()
+    t = threading.Thread(
+        target=incrementar_revision,
+        args=(resumen, autor),
+        daemon=True,
+    )
+    t.start()
