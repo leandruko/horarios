@@ -645,18 +645,26 @@ export default function Home() {
       await new Promise<void>((resolve) => {
         const interval = setInterval(async () => {
           try {
-            const statusRes = await fetch(`${API_BASE}/generar-horario-status/${job_id}`);
+            const statusRes = await fetch(`${API_BASE}/generar-horario-status/${job_id}`, {
+              cache: 'no-store',
+            });
             if (!statusRes.ok) return;
             const statusJson = await statusRes.json();
             const transcurridos = Math.min(60, Math.floor((Date.now() - startTime) / 1000));
-            toast.loading(`Explorando miles de combinaciones con OR-Tools... (${transcurridos}s / 60s)`, {
-              id: toastId,
-            });
+            const msgProgreso =
+              transcurridos >= 60
+                ? 'Guardando y sincronizando el nuevo horario en la nube...'
+                : `Explorando miles de combinaciones con OR-Tools... (${transcurridos}s / 60s)`;
+            toast.loading(msgProgreso, { id: toastId });
 
             if (statusJson.estado === 'COMPLETED') {
               clearInterval(interval);
+              if (statusJson.revision) {
+                ultimaRevisionRef.current = statusJson.revision;
+                setSyncEstado((prev) => (prev ? { ...prev, revision: statusJson.revision } : prev));
+              }
               setData(statusJson.resultado);
-              toast.success('¡Optimización profunda completada con máxima compactación!', {
+              toast.success('¡Optimización profunda completada y sincronizada en la nube!', {
                 id: toastId,
                 duration: 5500,
               });

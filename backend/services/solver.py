@@ -9,7 +9,7 @@ Soporta:
 - Jornada Diurna y Vespertina (EPJA).
 """
 
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Tuple, Any, Optional
 from collections import defaultdict
 from sqlalchemy.orm import Session, joinedload
 from ortools.sat.python import cp_model
@@ -692,20 +692,30 @@ class TimetableSolverService:
             self.db.commit()
         return cambios
 
-    def compactar_ventanas_profesor(self, profesor_id: int) -> Dict[str, Any]:
+    def compactar_ventanas_profesor(
+        self,
+        profesor_id: int,
+        prof_obj: Optional[Profesor] = None,
+        horarios_prof_preloaded: Optional[List[HorarioGenerado]] = None,
+        auto_commit: bool = True,
+    ) -> Dict[str, Any]:
         """
         Ajusta y compacta individualmente el horario de un docente cerrando sus ventanas
         internas mediante reubicación inteligente de sus horas no lectivas (Ley 20.903, Trabajo Pedagógico
         y Atención de Apoderados) hacia los huecos vacíos de su jornada, asegurando que no se abran
         nuevas ventanas en el proceso.
         """
-        prof = self.db.query(Profesor).filter(Profesor.id == profesor_id).first()
+        prof = prof_obj if prof_obj is not None else self.db.query(Profesor).filter(Profesor.id == profesor_id).first()
         if not prof:
             return {"status": "ERROR", "message": "Docente no encontrado.", "ventanas_cerradas": 0}
 
-        horarios_prof = self.db.query(HorarioGenerado).filter(
-            (HorarioGenerado.profesor_id == profesor_id) | (HorarioGenerado.profesor_pie_id == profesor_id)
-        ).all()
+        horarios_prof = (
+            horarios_prof_preloaded
+            if horarios_prof_preloaded is not None
+            else self.db.query(HorarioGenerado).filter(
+                (HorarioGenerado.profesor_id == profesor_id) | (HorarioGenerado.profesor_pie_id == profesor_id)
+            ).all()
+        )
 
         ocupados = {(h.dia, h.bloque) for h in horarios_prof}
 
@@ -812,7 +822,7 @@ class TimetableSolverService:
                 cerradas += 1
                 cambios.append(f"Se movió '{candidato.titulo}' de {ant_dia} {ant_bloque.split('(')[0].strip()} a {d_v} {b_v.split('(')[0].strip()}")
 
-        if cerradas > 0:
+        if cerradas > 0 and auto_commit:
             self.db.commit()
 
         return {
@@ -822,16 +832,35 @@ class TimetableSolverService:
             "cambios": cambios,
         }
 
-    def compactar_ventanas_todos(self) -> Dict[str, Any]:
+    def compactar_ventanas_todos(
+        self,
+        profesores_preloaded: Optional[List[Profesor]] = None,
+        horarios_preloaded: Optional[List[HorarioGenerado]] = None,
+        auto_commit: bool = True,
+    ) -> Dict[str, Any]:
         """
-        Ajusta y compacta las ventanas de todos los docentes del colegio de forma automática.
+        Ajusta y compacta las ventanas de todos los docentes del colegio en memoria
+        con 1 solo commit al final (elimina >150 viajes SQL a Supabase).
         """
-        profesores = self.db.query(Profesor).all()
+        profesores = profesores_preloaded if profesores_preloaded is not None else self.db.query(Profesor).all()
+        todos_horarios = horarios_preloaded if horarios_preloaded is not None else self.db.query(HorarioGenerado).all()
+        por_prof: Dict[int, List[HorarioGenerado]] = defaultdict(list)
+        for h in todos_horarios:
+            if h.profesor_id:
+                por_prof[h.profesor_id].append(h)
+            if h.profesor_pie_id and h.profesor_pie_id != h.profesor_id:
+                por_prof[h.profesor_pie_id].append(h)
+
         total_cerradas = 0
         detalles = []
         for _ in range(2):  # 2 pasadas iterativas de compactación inteligente
             for p in profesores:
-                res = self.compactar_ventanas_profesor(p.id)
+                res = self.compactar_ventanas_profesor(
+                    p.id,
+                    prof_obj=p,
+                    horarios_prof_preloaded=por_prof.get(p.id, []),
+                    auto_commit=False,
+                )
                 c = res.get("ventanas_cerradas", 0)
                 if c > 0:
                     total_cerradas += c
@@ -841,6 +870,8 @@ class TimetableSolverService:
                         "ventanas_cerradas": c,
                         "cambios": res.get("cambios", []),
                     })
+        if total_cerradas > 0 and auto_commit:
+            self.db.commit()
         return {
             "status": "SUCCESS",
             "message": f"Se cerraron {total_cerradas} ventanas en total en la planta docente.",
@@ -849,20 +880,30 @@ class TimetableSolverService:
             "detalles": detalles,
         }
 
-    def consolidar_dias_libres_docente(self, profesor_id: int) -> Dict[str, Any]:
+    def consolidar_dias_libres_docente(
+        self,
+        profesor_id: int,
+        prof_obj: Optional[Profesor] = None,
+        horarios_prof_preloaded: Optional[List[HorarioGenerado]] = None,
+        auto_commit: bool = True,
+    ) -> Dict[str, Any]:
         """
         Detecta si el docente tiene días 'cortos' o aislados donde SOLO tiene horas no lectivas
         (Ley 20.903, Trabajo Pedagógico, Atención de Apoderados) sin clases de aula,
         y reubica esos bloques hacia sus días con clases activas (de forma continua y sin abrir ventanas),
         liberando el día completo para otorgarle el día libre y mitigar ausentismo.
         """
-        prof = self.db.query(Profesor).filter(Profesor.id == profesor_id).first()
+        prof = prof_obj if prof_obj is not None else self.db.query(Profesor).filter(Profesor.id == profesor_id).first()
         if not prof:
             return {"status": "ERROR", "message": "Docente no encontrado.", "dias_liberados": 0}
 
-        horarios_prof = self.db.query(HorarioGenerado).filter(
-            (HorarioGenerado.profesor_id == profesor_id) | (HorarioGenerado.profesor_pie_id == profesor_id)
-        ).all()
+        horarios_prof = (
+            horarios_prof_preloaded
+            if horarios_prof_preloaded is not None
+            else self.db.query(HorarioGenerado).filter(
+                (HorarioGenerado.profesor_id == profesor_id) | (HorarioGenerado.profesor_pie_id == profesor_id)
+            ).all()
+        )
 
         bloques_excluidos = set()
         if getattr(prof, "bloques_no_disponibles", None):
@@ -1036,7 +1077,7 @@ class TimetableSolverService:
                 dias_ocupados[dia_corto].append(blq_donante)
                 cambios.append(f"Se transfirió '{blq_donante.titulo}' de {ant_dia} a {dia_corto} {slot_elegido.split('(')[0].strip()} para consolidar jornada de 4+ bloques.")
 
-        if cambios:
+        if cambios and auto_commit:
             self.db.commit()
 
         return {
@@ -1047,20 +1088,41 @@ class TimetableSolverService:
             "cambios": cambios,
         }
 
-    def consolidar_dias_libres_todos(self) -> Dict[str, Any]:
+    def consolidar_dias_libres_todos(
+        self,
+        profesores_preloaded: Optional[List[Profesor]] = None,
+        horarios_preloaded: Optional[List[HorarioGenerado]] = None,
+        auto_commit: bool = True,
+    ) -> Dict[str, Any]:
         """
-        Consolida horas no lectivas para toda la planta docente, liberando días con baja carga aislada.
+        Consolida horas no lectivas para toda la planta docente en memoria con 1 solo commit al final.
         """
-        profesores = self.db.query(Profesor).all()
+        profesores = profesores_preloaded if profesores_preloaded is not None else self.db.query(Profesor).all()
+        todos_horarios = horarios_preloaded if horarios_preloaded is not None else self.db.query(HorarioGenerado).all()
+        por_prof: Dict[int, List[HorarioGenerado]] = defaultdict(list)
+        for h in todos_horarios:
+            if h.profesor_id:
+                por_prof[h.profesor_id].append(h)
+            if h.profesor_pie_id and h.profesor_pie_id != h.profesor_id:
+                por_prof[h.profesor_pie_id].append(h)
+
         total_liberados = 0
         todos_cambios = []
         for _ in range(2):
             for p in profesores:
-                res = self.consolidar_dias_libres_docente(p.id)
+                res = self.consolidar_dias_libres_docente(
+                    p.id,
+                    prof_obj=p,
+                    horarios_prof_preloaded=por_prof.get(p.id, []),
+                    auto_commit=False,
+                )
                 dl = res.get("dias_liberados", 0)
                 if dl > 0:
                     total_liberados += dl
-                    todos_cambios.extend(res.get("cambios", []))
+                if res.get("cambios"):
+                    todos_cambios.extend(res["cambios"])
+        if todos_cambios and auto_commit:
+            self.db.commit()
         return {
             "status": "SUCCESS",
             "message": f"Se liberaron {total_liberados} día(s) para los docentes al consolidar horas no lectivas.",
@@ -1997,14 +2059,20 @@ class TimetableSolverService:
             }
 
         # =====================================================================
-        # PERSISTENCIA Y FORMATEO DE RESULTADOS
+        # PERSISTENCIA Y FORMATEO DE RESULTADOS (ULTRA-RÁPIDA PARA SUPABASE)
         # =====================================================================
+        # Ejecutar auto-respaldo en sesión independiente para no expirar ORM en memoria
+        # ni comprometer la transacción principal.
         try:
+            import database as _db_mod
             from services.versioning import crear_auto_respaldo_previo
-            crear_auto_respaldo_previo(self.db, motivo="Auto-respaldo previo a nueva generación del motor")
+            _db_bak = _db_mod.SessionLocal()
+            try:
+                crear_auto_respaldo_previo(_db_bak, motivo="Auto-respaldo previo a nueva generación del motor")
+            finally:
+                _db_bak.close()
         except Exception:
             pass
-        self.db.query(HorarioGenerado).delete()
         nuevos_horarios: List[HorarioGenerado] = []
         cargas_dict = {c.id: c for c in cargas}
         profs_dict = {p.id: p for p in profesores}
@@ -2435,34 +2503,76 @@ class TimetableSolverService:
                     )
                     ocupados_por_prof[p.id].add((d_sel, b_sel))
 
-        self.db.add_all(nuevos_horarios)
-        self.db.commit()
-
-        # Post-procesador automático de compactación de ventanas docentes y consolidación de días libres
+        # Post-procesador en RAM ANTES de insertar en la BD (0 viajes extra a Supabase!)
         try:
-            self.compactar_ventanas_todos()
-            self.consolidar_dias_libres_todos()
-            nuevos_horarios = self.db.query(HorarioGenerado).all()
+            self.compactar_ventanas_todos(
+                profesores_preloaded=profesores,
+                horarios_preloaded=nuevos_horarios,
+                auto_commit=False,
+            )
+            self.consolidar_dias_libres_todos(
+                profesores_preloaded=profesores,
+                horarios_preloaded=nuevos_horarios,
+                auto_commit=False,
+            )
         except Exception:
             pass
 
-        bandas_dict = {b.id: b for b in bandas_electivas}
-        grupos_dict = {g.id: g for g in grupos_colab}
+        # Pre-extraer metadatos planos en RAM ANTES de db.commit() para evitar lazy-loads sobre Supabase
+        cargas_asig_map = {c.id: c.asignatura for c in cargas}
+        profs_nom_map = {p.id: p.nombre for p in profesores}
+        cursos_info_map = {k.id: (k.nombre, k.nivel) for k in cursos}
+        bandas_info_map = {
+            b.id: (" y ".join([c.nombre for c in b.cursos]), [c.id for c in b.cursos])
+            for b in bandas_electivas
+        }
+        grupos_profs_map = {
+            g.id: [p.nombre for p in g.profesores]
+            for g in grupos_colab
+        }
 
-        # Construir salida enriquecida
+        # Persistencia atómica en 1 solo DELETE + 1 solo BULK INSERT (~0,4s en Supabase)
+        self.db.query(HorarioGenerado).delete()
+        if nuevos_horarios:
+            filas_bulk = [
+                {
+                    "carga_academica_id": h.carga_academica_id,
+                    "profesor_id": h.profesor_id,
+                    "profesor_pie_id": h.profesor_pie_id,
+                    "curso_id": h.curso_id,
+                    "banda_electiva_id": h.banda_electiva_id,
+                    "grupo_colaborativo_id": h.grupo_colaborativo_id,
+                    "dia": h.dia,
+                    "bloque": h.bloque,
+                    "posicion_anterior_dia": getattr(h, "posicion_anterior_dia", None),
+                    "posicion_anterior_bloque": getattr(h, "posicion_anterior_bloque", None),
+                    "tipo_actividad": h.tipo_actividad,
+                    "titulo": h.titulo,
+                    "sala": h.sala,
+                    "bloque_fijo": bool(getattr(h, "bloque_fijo", False)),
+                }
+                for h in nuevos_horarios
+            ]
+            self.db.execute(HorarioGenerado.__table__.insert(), filas_bulk)
+        self.db.commit()
+
+        # Releer con sus IDs reales asignados por la BD (1 sola consulta)
+        nuevos_horarios = self.db.query(HorarioGenerado).all()
+
+        # Construir salida enriquecida usando los mapas en RAM (0 consultas extra)
         salida_detallada = []
         for h in nuevos_horarios:
-            carga = cargas_dict.get(h.carga_academica_id)
-            prof_reg = profs_dict.get(h.profesor_id)
-            prof_pie = profs_dict.get(h.profesor_pie_id)
-            curso = cursos_dict.get(h.curso_id)
+            asig_carga = cargas_asig_map.get(h.carga_academica_id) if h.carga_academica_id else None
+            prof_reg_nom = profs_nom_map.get(h.profesor_id) if h.profesor_id else None
+            prof_pie_nom = profs_nom_map.get(h.profesor_pie_id) if h.profesor_pie_id else None
+            curso_info = cursos_info_map.get(h.curso_id) if h.curso_id else None
 
-            bnd = bandas_dict.get(h.banda_electiva_id) if h.banda_electiva_id else None
-            grp = grupos_dict.get(h.grupo_colaborativo_id) if h.grupo_colaborativo_id else None
+            bnd_info = bandas_info_map.get(h.banda_electiva_id) if h.banda_electiva_id else None
+            grp_profs = grupos_profs_map.get(h.grupo_colaborativo_id) if h.grupo_colaborativo_id else None
 
-            curso_nombre = curso.nombre if curso else "Sin curso (No lectiva)"
-            curso_nivel = curso.nivel if curso else "General"
-            cursos_ids = [curso.id] if curso else []
+            curso_nombre = curso_info[0] if curso_info else "Sin curso (No lectiva)"
+            curso_nivel = curso_info[1] if curso_info else "General"
+            cursos_ids = [h.curso_id] if (h.curso_id and curso_info) else []
             profesores_nombres = []
 
             if h.tipo_actividad == "CONSEJO_PROFESORES":
@@ -2474,13 +2584,13 @@ class TimetableSolverService:
                 curso_nivel = "Parvularia"
                 cursos_ids = []
 
-            if bnd:
-                curso_nombre = " y ".join([c.nombre for c in bnd.cursos])
+            if bnd_info:
+                curso_nombre = bnd_info[0]
                 curso_nivel = "Media"
-                cursos_ids = [c.id for c in bnd.cursos]
+                cursos_ids = list(bnd_info[1])
 
-            if grp:
-                profesores_nombres = [p.nombre for p in grp.profesores]
+            if grp_profs:
+                profesores_nombres = list(grp_profs)
 
             salida_detallada.append({
                 "id": h.id,
@@ -2493,14 +2603,14 @@ class TimetableSolverService:
                 "titulo": h.titulo,
                 "sala": h.sala,
                 "bloque_fijo": bool(getattr(h, "bloque_fijo", False)),
-                "asignatura": carga.asignatura if carga else h.titulo,
-                "curso_id": curso.id if curso else None,
+                "asignatura": asig_carga if asig_carga else h.titulo,
+                "curso_id": h.curso_id if curso_info else None,
                 "curso_nombre": curso_nombre,
                 "curso_nivel": curso_nivel,
-                "profesor_regular_id": prof_reg.id if prof_reg else None,
-                "profesor_regular_nombre": prof_reg.nombre if prof_reg else None,
-                "profesor_pie_id": prof_pie.id if prof_pie else None,
-                "profesor_pie_nombre": prof_pie.nombre if prof_pie else None,
+                "profesor_regular_id": h.profesor_id if prof_reg_nom else None,
+                "profesor_regular_nombre": prof_reg_nom,
+                "profesor_pie_id": h.profesor_pie_id if prof_pie_nom else None,
+                "profesor_pie_nombre": prof_pie_nom,
                 "requiere_pie": h.tipo_actividad in ("CO_DOCENCIA", "AULA_RECURSOS"),
                 "cursos_ids": cursos_ids,
                 "profesores_nombres": profesores_nombres,

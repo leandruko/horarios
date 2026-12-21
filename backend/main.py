@@ -1340,9 +1340,13 @@ def auto_configurar_todo(db: Session = Depends(get_db)):
 trabajos_solver: Dict[str, Dict[str, Any]] = {}
 
 
-def _ejecutar_solver_background(job_id: str, max_time_seconds: int, auto_completar_jec: bool):
-    from database import SessionLocal
-    db = SessionLocal()
+def _ejecutar_solver_background(
+    job_id: str,
+    max_time_seconds: int,
+    auto_completar_jec: bool,
+    autor_solicitud: Optional[str] = None,
+):
+    db = database.SessionLocal()
     try:
         trabajos_solver[job_id]["estado"] = "RUNNING"
         trabajos_solver[job_id]["inicio"] = time.time()
@@ -1356,8 +1360,16 @@ def _ejecutar_solver_background(job_id: str, max_time_seconds: int, auto_complet
             trabajos_solver[job_id]["error"] = resultado.get("message", "No fue posible generar el horario.")
             trabajos_solver[job_id]["resultado"] = resultado
         else:
-            trabajos_solver[job_id]["estado"] = "COMPLETED"
+            # Invalidar caché en RAM y notificar a todos los PCs vía revisión + pg_notify ANTES de marcar COMPLETED
+            cloud_sync_service.invalidar_cache_horarios()
+            nueva_rev = cloud_sync_service.incrementar_revision(
+                resumen="Generó un nuevo horario completo",
+                autor=autor_solicitud,
+                entidad="horarios",
+            )
+            trabajos_solver[job_id]["revision"] = nueva_rev
             trabajos_solver[job_id]["resultado"] = resultado
+            trabajos_solver[job_id]["estado"] = "COMPLETED"
     except Exception as e:
         trabajos_solver[job_id]["estado"] = "ERROR"
         trabajos_solver[job_id]["error"] = str(e)
@@ -1401,6 +1413,7 @@ def generar_horario(
     tags=["Motor de Horarios"],
 )
 def iniciar_generacion_asincrona(
+    request: Request,
     segundos: int = 60,
     auto_completar_jec: bool = True,
 ):
@@ -1409,17 +1422,19 @@ def iniciar_generacion_asincrona(
     evaluando intensivamente miles de opciones sin riesgo de timeout HTTP de red.
     """
     job_id = str(uuid.uuid4())
+    autor_req = request.headers.get("x-usuario-nombre") or None
     trabajos_solver[job_id] = {
         "job_id": job_id,
         "estado": "PENDING",
         "duracion_esperada": segundos,
         "inicio": time.time(),
         "resultado": None,
+        "revision": None,
         "error": None,
     }
     hilo = threading.Thread(
         target=_ejecutar_solver_background,
-        args=(job_id, segundos, auto_completar_jec),
+        args=(job_id, segundos, auto_completar_jec, autor_req),
         daemon=True,
     )
     hilo.start()
@@ -1441,6 +1456,7 @@ def consultar_estado_generacion(job_id: str):
         "segundos_transcurridos": segundos_transcurridos,
         "duracion_esperada": job.get("duracion_esperada", 60),
         "resultado": job.get("resultado"),
+        "revision": job.get("revision"),
         "error": job.get("error"),
     }
 
@@ -3490,6 +3506,7 @@ async def sync_revision_middleware(request, call_next):
             and not ruta.startswith("/sistema/nube")
             and not ruta.startswith("/sistema/verificar")
             and not ruta.startswith("/sistema/aplicar")
+            and not ruta.startswith("/generar-horario-async")
         ):
             autor = request.headers.get("x-usuario-nombre") or None
             etiquetas = [
@@ -3498,6 +3515,8 @@ async def sync_revision_middleware(request, call_next):
                 ("/fijar", "Cambió candado de bloque"),
                 ("/horarios/desfijar-todos", "Quitó todos los candados"),
                 ("/generar-horario", "Generó un nuevo horario"),
+                ("/auto-configurar", "Autoconfiguró y generó horario"),
+                ("/auto-ajustar", "Auto-ajustó conflictos y generó horario"),
                 ("/perfiles-horario", "Actualizó versiones del horario"),
                 ("/profesores", "Modificó docentes"),
                 ("/cursos", "Modificó cursos"),
@@ -3512,6 +3531,8 @@ async def sync_revision_middleware(request, call_next):
             entidad_mapa = [
                 ("/horarios", "horarios"),
                 ("/generar-horario", "horarios"),
+                ("/auto-configurar", "todo"),
+                ("/auto-ajustar", "todo"),
                 ("/perfiles-horario", "horarios"),
                 ("/profesores", "profesores"),
                 ("/cursos", "cursos"),
@@ -3524,12 +3545,36 @@ async def sync_revision_middleware(request, call_next):
             entidad = next((ent for pref, ent in entidad_mapa if pref in ruta), "todo")
             delta = getattr(request.state, "sync_delta", None)
             resumen = next((txt for pref, txt in etiquetas if pref in ruta), f"Actualizó {ruta}")
-            cloud_sync_service.incrementar_revision_async(
-                resumen=resumen,
-                autor=autor,
-                delta=delta,
-                entidad=entidad,
+
+            # En operaciones masivas (generar horario, activar versión, demo, limpiar) actualizar revisión síncronamente
+            # para que ningún caché en RAM sirva el horario anterior inmediatamente después.
+            es_operacion_masiva = any(
+                pref in ruta
+                for pref in (
+                    "/generar-horario",
+                    "/auto-configurar",
+                    "/auto-ajustar",
+                    "/perfiles-horario",
+                    "/seed-demo-data",
+                    "/limpiar-todo",
+                    "/solver/",
+                )
             )
+            if es_operacion_masiva:
+                cloud_sync_service.invalidar_cache_horarios()
+                cloud_sync_service.incrementar_revision(
+                    resumen=resumen,
+                    autor=autor,
+                    delta=delta,
+                    entidad=entidad,
+                )
+            else:
+                cloud_sync_service.incrementar_revision_async(
+                    resumen=resumen,
+                    autor=autor,
+                    delta=delta,
+                    entidad=entidad,
+                )
     except Exception:
         pass
     return response
