@@ -113,6 +113,28 @@ class TimetableSolverService:
         self.bloques_epja = bloques_epja or BLOQUES_EPJA
         self.bloques_todos = self.bloques_diurnos + [BLOQUE_CONSEJO_PARVULARIA, BLOQUE_CONSEJO_PROFESORES] + self.bloques_epja
 
+    @staticmethod
+    def _es_banda_epja(bnd: BandaElectiva) -> bool:
+        """True si la banda electiva pertenece exclusivamente a cursos EPJA / Vespertina."""
+        cursos_b = getattr(bnd, "cursos", None) or []
+        return bool(cursos_b) and all(
+            (getattr(k, "nivel", "") == "EPJA" or getattr(k, "jornada", "") == "VESPERTINA")
+            for k in cursos_b
+        )
+
+    @classmethod
+    def _bloques_reales_banda(cls, bnd: BandaElectiva) -> int:
+        """
+        Retorna cuántos slots de horario ocupa una banda electiva:
+        - Media Diurna: 1 slot = 1 hora pedagógica (45 min) -> bnd.bloques_semanales (ej. 6).
+        - EPJA Vespertina: 1 slot = 1 bloque de 90 min (= 2 horas pedagógicas de 45 min),
+          por lo que 2 horas pedagógicas semanales ocupan 1 bloque vespertino EPJA.
+        """
+        blq_ped = int(getattr(bnd, "bloques_semanales", None) or (2 if cls._es_banda_epja(bnd) else 6))
+        if cls._es_banda_epja(bnd):
+            return max(1, (blq_ped + 1) // 2)
+        return blq_ped
+
     def get_bloques_curso_dia(self, curso, dia: str) -> List[str]:
         jornada = getattr(curso, "jornada", None)
         nombre = (getattr(curso, "nombre", "") or "").strip()
@@ -271,7 +293,7 @@ class TimetableSolverService:
             cargas_curso = [c for c in cargas if c.curso_id == curso.id]
             bandas_curso = [b for b in bandas_electivas if any(k.id == curso.id for k in b.cursos)]
             blq_reg = sum((c.bloques_totales or 0) for c in cargas_curso)
-            blq_bnd = sum((b.bloques_semanales or 0) for b in bandas_curso)
+            blq_bnd = sum(self._bloques_reales_banda(b) for b in bandas_curso)
             total_curso = blq_reg + blq_bnd
 
             if total_curso > cap_semanal:
@@ -419,7 +441,7 @@ class TimetableSolverService:
 
             blq_titular = sum((c.bloques_totales or 0) for c in cargas_titular)
             blq_pie_aula = sum(min(c.bloques_co_docencia or 0, c.bloques_totales or 4) for c in cargas_pie_prof)
-            blq_elec = sum((bnd.bloques_semanales or 0) for bnd, _ in elec_prof)
+            blq_elec = sum(self._bloques_reales_banda(bnd) for bnd, _ in elec_prof)
             blq_colab = sum((g.bloques_semanales or 0) for g in grupos_prof)
 
             # Calcular unión de slots disponibles donde pueden ocurrir sus clases
@@ -430,9 +452,14 @@ class TimetableSolverService:
                         for b in self.get_bloques_curso_dia(c.curso, d):
                             slots_cursos_prof.add((d, b))
             for bnd, _ in elec_prof:
-                for d in self.dias:
-                    for b in (BLOQUES_MANANA if d == "Viernes" else BLOQUES_COMPLETA):
-                        slots_cursos_prof.add((d, b))
+                if self._es_banda_epja(bnd):
+                    for d in self.dias:
+                        for b in self.get_bloques_curso_dia(bnd.cursos[0], d):
+                            slots_cursos_prof.add((d, b))
+                else:
+                    for d in self.dias:
+                        for b in (BLOQUES_MANANA if d == "Viernes" else BLOQUES_COMPLETA):
+                            slots_cursos_prof.add((d, b))
 
             # Descontar bloques_no_disponibles del profesor
             bloques_excluidos = set()
@@ -1141,17 +1168,31 @@ class TimetableSolverService:
         bandas = self.db.query(BandaElectiva).options(joinedload(BandaElectiva.cursos)).all()
         profesores = {p.id: p for p in self.db.query(Profesor).all()}
 
-        # Mapeo de Profesores Jefes / Responsables por curso
-        prof_map = {
-            "Pre-Kínder": (24, "Taller de Juego y Psicomotricidad Infantil"),
-            "NT1 Pre-Kínder": (24, "Taller de Juego y Psicomotricidad Infantil"),
-            "4° Básico": (18, "Taller JEC: Refuerzo Pedagógico y Acompañamiento"),
-            "5° Básico": (27, "Taller JEC: Refuerzo Pedagógico"),
-            "6° Básico": (4, "Taller JEC: Refuerzo y Nivelación de Aprendizajes"),
-            "7° Básico": (14, "Taller JEC: Refuerzo y Acompañamiento Escolar"),
-            "8° Básico": (15, "Taller JEC: Preparación Enseñanza Media"),
-            "1° Medio": (3, "Taller JEC: Orientación Vocacional y Refuerzo"),
+        # Nombres sugeridos de taller JEC por curso (los docentes se resuelven SIEMPRE dinámicamente
+        # desde los profesores existentes en la BD para evitar errores ForeignKeyViolation si se elimina alguno)
+        taller_nombre_map = {
+            "Pre-Kínder": "Taller de Juego y Psicomotricidad Infantil",
+            "NT1 Pre-Kínder": "Taller de Juego y Psicomotricidad Infantil",
+            "Kínder": "Taller de Autonomía y Hábitos Infantiles",
+            "NT2 Kínder": "Taller de Autonomía y Hábitos Infantiles",
+            "4° Básico": "Taller JEC: Refuerzo Pedagógico y Acompañamiento",
+            "5° Básico": "Taller JEC: Refuerzo Pedagógico",
+            "6° Básico": "Taller JEC: Refuerzo y Nivelación de Aprendizajes",
+            "7° Básico": "Taller JEC: Refuerzo y Acompañamiento Escolar",
+            "8° Básico": "Taller JEC: Preparación Enseñanza Media",
+            "1° Medio": "Taller JEC: Orientación Vocacional y Refuerzo",
         }
+
+        def _resolver_docente_titular_curso(cargas_del_curso: List[CargaAcademica]) -> Optional[int]:
+            """Elige el docente existente con más bloques asignados en el curso (usualmente el Profesor Jefe)."""
+            conteo: Dict[int, int] = defaultdict(int)
+            for cg in cargas_del_curso:
+                pid_c = cg.profesor_regular_id
+                if pid_c and pid_c in profesores:
+                    conteo[pid_c] += int(cg.bloques_totales or 1)
+            if not conteo:
+                return None
+            return max(conteo.items(), key=lambda kv: kv[1])[0]
 
         cambios = []
         for c in cursos:
@@ -1162,80 +1203,81 @@ class TimetableSolverService:
             cap_semanal = sum(len(self.get_bloques_curso_dia(c, d)) for d in self.dias)
             cargas_c = self.db.query(CargaAcademica).filter(CargaAcademica.curso_id == c.id).all()
             bnds_c = [b for b in bandas if any(k.id == c.id for k in b.cursos)]
-            tot = sum(cg.bloques_totales or 4 for cg in cargas_c) + sum(b.bloques_semanales for b in bnds_c)
+            tot = sum(cg.bloques_totales or 4 for cg in cargas_c) + sum(self._bloques_reales_banda(b) for b in bnds_c)
             faltan = cap_semanal - tot
             if faltan <= 0:
                 continue
 
-            if c.nombre in ("Kínder", "NT2 Kínder"):
-                # Kínder: 8 bloques para Romina Lemus y 2 bloques para Cecilia Opazo (Ed. Física Parvularia)
-                # Esto permite que Romina Lemus tenga 2 bloques libres para el Grupo Colaborativo Parvularia
-                cg1 = CargaAcademica(
-                    curso_id=c.id,
-                    profesor_regular_id=23,
-                    asignatura="Taller de Autonomía y Hábitos Infantiles",
-                    bloques_totales=8,
-                    bloques_co_docencia=0,
-                    bloques_aula_recursos=0,
-                )
-                cg2 = CargaAcademica(
-                    curso_id=c.id,
-                    profesor_regular_id=17,
-                    asignatura="Educación Física y Psicomotricidad Parvularia",
-                    bloques_totales=2,
-                    bloques_co_docencia=0,
-                    bloques_aula_recursos=0,
-                )
-                self.db.add(cg1)
-                self.db.add(cg2)
-                cambios.append(f"{c.nombre}: +8 blq Taller Autonomía (Romina Lemus) y +2 blq Ed. Física (Cecilia Opazo)")
-            elif c.nombre in ("Pre-Kínder", "NT1 Pre-Kínder"):
+            pid_principal = _resolver_docente_titular_curso(cargas_c)
+            if not pid_principal:
+                # Si el curso aún no tiene ningún docente existente asignado, omitir sin romper llaves foráneas
+                continue
+
+            p_obj = profesores.get(pid_principal)
+            p_nom = p_obj.nombre.split("(")[0].strip() if p_obj else "Docente Titular"
+
+            if c.nombre in ("Pre-Kínder", "NT1 Pre-Kínder"):
                 blq_taller = min(faltan, 4)
-                cg = CargaAcademica(
-                    curso_id=c.id,
-                    profesor_regular_id=24,
-                    asignatura="Taller de Juego y Psicomotricidad Infantil",
-                    bloques_totales=blq_taller,
-                    bloques_co_docencia=0,
-                    bloques_aula_recursos=0,
-                )
-                self.db.add(cg)
-                resto = faltan - blq_taller
-                if resto > 0:
-                    cg_extra = CargaAcademica(
+                self.db.add(
+                    CargaAcademica(
                         curso_id=c.id,
-                        profesor_regular_id=24,
-                        asignatura="Taller de Estimulación Psicomotriz",
-                        bloques_totales=resto,
+                        profesor_regular_id=pid_principal,
+                        asignatura="Taller de Juego y Psicomotricidad Infantil",
+                        bloques_totales=blq_taller,
                         bloques_co_docencia=0,
                         bloques_aula_recursos=0,
                     )
-                    self.db.add(cg_extra)
-                cambios.append(f"{c.nombre}: +{faltan} blq talleres Parvularia (Rossie Dunn)")
-            elif c.nombre in prof_map:
-                pid, asig = prof_map[c.nombre]
-                p_obj = profesores.get(pid)
-                p_nom = p_obj.nombre.split("(")[0].strip() if p_obj else "Docente Jefe"
+                )
+                resto = faltan - blq_taller
+                if resto > 0:
+                    self.db.add(
+                        CargaAcademica(
+                            curso_id=c.id,
+                            profesor_regular_id=pid_principal,
+                            asignatura="Taller de Estimulación Psicomotriz",
+                            bloques_totales=resto,
+                            bloques_co_docencia=0,
+                            bloques_aula_recursos=0,
+                        )
+                    )
+                cambios.append(f"{c.nombre}: +{faltan} blq talleres Parvularia ({p_nom})")
+            else:
+                asig = taller_nombre_map.get(c.nombre, f"Taller JEC: Refuerzo y Acompañamiento ({c.nombre})")
                 if faltan > 10:
                     b1 = 8
                     b2 = faltan - 8
-                    self.db.add(CargaAcademica(curso_id=c.id, profesor_regular_id=pid, asignatura=asig, bloques_totales=b1, bloques_co_docencia=0, bloques_aula_recursos=0))
-                    self.db.add(CargaAcademica(curso_id=c.id, profesor_regular_id=pid, asignatura=f"{asig} II", bloques_totales=b2, bloques_co_docencia=0, bloques_aula_recursos=0))
+                    self.db.add(
+                        CargaAcademica(
+                            curso_id=c.id,
+                            profesor_regular_id=pid_principal,
+                            asignatura=asig,
+                            bloques_totales=b1,
+                            bloques_co_docencia=0,
+                            bloques_aula_recursos=0,
+                        )
+                    )
+                    self.db.add(
+                        CargaAcademica(
+                            curso_id=c.id,
+                            profesor_regular_id=pid_principal,
+                            asignatura=f"{asig} II",
+                            bloques_totales=b2,
+                            bloques_co_docencia=0,
+                            bloques_aula_recursos=0,
+                        )
+                    )
                 else:
-                    self.db.add(CargaAcademica(curso_id=c.id, profesor_regular_id=pid, asignatura=asig, bloques_totales=faltan, bloques_co_docencia=0, bloques_aula_recursos=0))
+                    self.db.add(
+                        CargaAcademica(
+                            curso_id=c.id,
+                            profesor_regular_id=pid_principal,
+                            asignatura=asig,
+                            bloques_totales=faltan,
+                            bloques_co_docencia=0,
+                            bloques_aula_recursos=0,
+                        )
+                    )
                 cambios.append(f"{c.nombre}: +{faltan} blq {asig} ({p_nom})")
-            else:
-                if cargas_c:
-                    pid = cargas_c[0].profesor_regular_id
-                    asig = f"Taller JEC: Refuerzo y Acompañamiento ({c.nombre})"
-                    if faltan > 10:
-                        b1 = 8
-                        b2 = faltan - 8
-                        self.db.add(CargaAcademica(curso_id=c.id, profesor_regular_id=pid, asignatura=asig, bloques_totales=b1, bloques_co_docencia=0, bloques_aula_recursos=0))
-                        self.db.add(CargaAcademica(curso_id=c.id, profesor_regular_id=pid, asignatura=f"{asig} II", bloques_totales=b2, bloques_co_docencia=0, bloques_aula_recursos=0))
-                    else:
-                        self.db.add(CargaAcademica(curso_id=c.id, profesor_regular_id=pid, asignatura=asig, bloques_totales=faltan, bloques_co_docencia=0, bloques_aula_recursos=0))
-                    cambios.append(f"{c.nombre}: +{faltan} blq {asig}")
 
         if cambios:
             self.db.commit()
@@ -1327,11 +1369,16 @@ class TimetableSolverService:
                     if co_doc > 0 and c.profesor_pie_id:
                         X_co[(c.id, d, b)] = model.NewBoolVar(f"x_co_c{c.id}_{d}_{b}")
 
-        # --- B. Variables para Bandas de Electivos (3° y 4° Medio) ---
+        # --- B. Variables para Bandas de Electivos (3° y 4° Medio Diurno + EPJA Vespertino) ---
         for bnd in bandas_electivas:
-            for d in self.dias:
-                for b in self.bloques_diurnos:
-                    Z_banda[(bnd.id, d, b)] = model.NewBoolVar(f"z_banda{bnd.id}_{d}_{b}")
+            if self._es_banda_epja(bnd):
+                for d in self.dias:
+                    for b in self.get_bloques_curso_dia(bnd.cursos[0], d):
+                        Z_banda[(bnd.id, d, b)] = model.NewBoolVar(f"z_banda{bnd.id}_{d}_{b}")
+            else:
+                for d in self.dias:
+                    for b in self.bloques_diurnos:
+                        Z_banda[(bnd.id, d, b)] = model.NewBoolVar(f"z_banda{bnd.id}_{d}_{b}")
 
         # --- C. Respetar Bloques Fijados con Candado (bloque_fijo=True) ---
         bloques_fijos_previos = (
@@ -1399,6 +1446,20 @@ class TimetableSolverService:
         W_triple_banda: Dict[Tuple[int, str, int], cp_model.IntVar] = {}
 
         for bnd in bandas_electivas:
+            # --- Caso especial EPJA Vespertino: cada bloque vespertino dura 90 min (= 2 horas pedagógicas de 45 min) ---
+            if self._es_banda_epja(bnd):
+                slots_epja_necesarios = self._bloques_reales_banda(bnd)
+                vars_epja_semana = []
+                for d in self.dias:
+                    slots_dia = [b for b in self.get_bloques_curso_dia(bnd.cursos[0], d) if (bnd.id, d, b) in Z_banda]
+                    if slots_dia:
+                        # Máximo 1 sesión electiva de 90 min por día para la banda EPJA
+                        model.Add(sum(Z_banda[(bnd.id, d, b)] for b in slots_dia) <= 1)
+                        vars_epja_semana.extend(Z_banda[(bnd.id, d, b)] for b in slots_dia)
+                if vars_epja_semana:
+                    model.Add(sum(vars_epja_semana) == slots_epja_necesarios)
+                continue
+
             total_blq = bnd.bloques_semanales or 6
             blq_por_dia = getattr(bnd, "bloques_por_dia", 2) or 2
 
@@ -1521,7 +1582,7 @@ class TimetableSolverService:
 
             # Calcular total de bloques semanales de aula de este curso
             total_bloques_curso = sum((c.bloques_totales or c.bloques_requeridos or 4) for c in cargas_curso) + sum(
-                (bnd.bloques_semanales or 0) for bnd in bandas_del_curso
+                self._bloques_reales_banda(bnd) for bnd in bandas_del_curso
             )
             num_dias = len(self.dias)
             if total_bloques_curso >= num_dias:
@@ -1596,13 +1657,20 @@ class TimetableSolverService:
                     if it.profesor_id == p.id:
                         items_electivos_prof.append((bnd.id, it))
 
-            # Un docente solo puede tener actividades en bloques EPJA si tiene jornada VESPERTINA o dicta clases en un curso EPJA
+            # Un docente puede tener actividades en bloques EPJA si tiene jornada VESPERTINA,
+            # dicta clases en un curso EPJA o participa en una Banda Electiva EPJA
             es_docente_epja = (
                 jornada_prof == "VESPERTINA"
                 or any(
                     c.curso and c.curso.nivel == "EPJA"
                     for c in cargas
                     if c.profesor_regular_id == p.id or c.profesor_pie_id == p.id
+                )
+                or any(
+                    self._es_banda_epja(bnd)
+                    for bnd in bandas_electivas
+                    for it in bnd.items
+                    if it.profesor_id == p.id
                 )
             )
 
@@ -1692,8 +1760,9 @@ class TimetableSolverService:
                 for sala_e in salas_banda:
                     if sala_e not in salas_cap_map:
                         continue
+                    bloques_sala_bnd = self.bloques_epja if self._es_banda_epja(bnd) else self.bloques_diurnos
                     for d in self.dias:
-                        for b in self.bloques_diurnos:
+                        for b in bloques_sala_bnd:
                             if (bnd.id, d, b) in Z_banda:
                                 usos_sala_slot[(sala_e, d, b)].append(Z_banda[(bnd.id, d, b)])
 
@@ -1714,6 +1783,26 @@ class TimetableSolverService:
 
         # 1. Ubicación preferida para Bandas Electivas (PRIMERA_HORA, ULTIMA_HORA, LIBRE)
         for bnd in bandas_electivas:
+            if self._es_banda_epja(bnd):
+                # Preferencia horaria en bloques vespertinos EPJA (17:00-18:30 vs 18:40-21:50)
+                for d in self.dias:
+                    for b in self.get_bloques_curso_dia(bnd.cursos[0], d):
+                        if (bnd.id, d, b) not in Z_banda:
+                            continue
+                        v_ep = Z_banda[(bnd.id, d, b)]
+                        es_primera_epja = (b == self.bloques_epja[0])
+                        if bnd.preferencia_horario == "PRIMERA_HORA":
+                            if es_primera_epja:
+                                recompensas.append(v_ep * 20000)
+                            else:
+                                penalizaciones.append(v_ep * 10000)
+                        elif bnd.preferencia_horario == "ULTIMA_HORA":
+                            if not es_primera_epja:
+                                recompensas.append(v_ep * 20000)
+                            else:
+                                penalizaciones.append(v_ep * 10000)
+                continue
+
             banda_tiene_prof_tarde = any(it.profesor_id in profs_ingreso_tardio_ids for it in bnd.items)
 
             for d in self.dias:
@@ -2523,7 +2612,11 @@ class TimetableSolverService:
         profs_nom_map = {p.id: p.nombre for p in profesores}
         cursos_info_map = {k.id: (k.nombre, k.nivel) for k in cursos}
         bandas_info_map = {
-            b.id: (" y ".join([c.nombre for c in b.cursos]), [c.id for c in b.cursos])
+            b.id: (
+                " y ".join([c.nombre for c in b.cursos]),
+                [c.id for c in b.cursos],
+                "EPJA" if self._es_banda_epja(b) else "Media",
+            )
             for b in bandas_electivas
         }
         grupos_profs_map = {
@@ -2586,7 +2679,7 @@ class TimetableSolverService:
 
             if bnd_info:
                 curso_nombre = bnd_info[0]
-                curso_nivel = "Media"
+                curso_nivel = bnd_info[2]
                 cursos_ids = list(bnd_info[1])
 
             if grp_profs:

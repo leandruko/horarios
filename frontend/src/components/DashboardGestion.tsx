@@ -1727,21 +1727,36 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Profesor Regular Titular *</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Profesor Titular / Profe Jefe *
+                </label>
                 <select
                   value={cargaProfRegularId}
                   onChange={(e) => setCargaProfRegularId(e.target.value)}
                   className="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-800"
                   required
                 >
-                  <option value="">-- Seleccionar profesor regular --</option>
-                  {profesores
-                    .filter((p) => p.tipo === 'Regular')
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.nombre} ({p.horas_contrato}h contrato)
-                      </option>
-                    ))}
+                  <option value="">-- Seleccionar docente titular --</option>
+                  <optgroup label="Docentes Regulares">
+                    {profesores
+                      .filter((p) => p.tipo === 'Regular')
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.nombre} ({p.horas_contrato}h contrato)
+                        </option>
+                      ))}
+                  </optgroup>
+                  {profesores.some((p) => p.tipo === 'PIE') && (
+                    <optgroup label="Docentes PIE (Jefatura / Titular)">
+                      {profesores
+                        .filter((p) => p.tipo === 'PIE')
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.nombre} [PIE] ({p.horas_contrato}h contrato)
+                          </option>
+                        ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
 
@@ -2025,13 +2040,26 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
                                 }
                                 className="w-full text-[11px] bg-white border border-slate-300 rounded-lg px-2 py-1 font-semibold"
                               >
-                                {profesores
-                                  .filter((p) => p.tipo === 'Regular')
-                                  .map((p) => (
-                                    <option key={p.id} value={p.id}>
-                                      {p.nombre}
-                                    </option>
-                                  ))}
+                                <optgroup label="Docentes Regulares">
+                                  {profesores
+                                    .filter((p) => p.tipo === 'Regular')
+                                    .map((p) => (
+                                      <option key={p.id} value={p.id}>
+                                        {p.nombre}
+                                      </option>
+                                    ))}
+                                </optgroup>
+                                {profesores.some((p) => p.tipo === 'PIE') && (
+                                  <optgroup label="Docentes PIE (Jefatura / Titular)">
+                                    {profesores
+                                      .filter((p) => p.tipo === 'PIE')
+                                      .map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          {p.nombre} [PIE]
+                                        </option>
+                                      ))}
+                                  </optgroup>
+                                )}
                               </select>
                               <select
                                 value={editCargaForm.profesor_pie_id ?? ''}
@@ -2259,32 +2287,63 @@ export const DashboardGestion: React.FC<DashboardGestionProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Cursos Participantes (Bloqueados en simultáneo) *
+                  Cursos Participantes (Media Diurna o EPJA Vespertina) *
                 </label>
-                <div className="space-y-1.5 p-3 bg-slate-50 rounded-xl border border-slate-200 max-h-36 overflow-y-auto">
+                <div className="space-y-1.5 p-3 bg-slate-50 rounded-xl border border-slate-200 max-h-44 overflow-y-auto">
                   {cursos
-                    .filter((c) => c.nivel === 'Media')
+                    .filter((c) => c.nivel === 'Media' || c.nivel === 'EPJA')
                     .map((c) => {
                       const isSelected = bandaCursosIds.includes(c.id);
+                      const esEpja = c.nivel === 'EPJA';
                       return (
-                        <label key={c.id} className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setBandaCursosIds([...bandaCursosIds, c.id]);
-                              } else {
-                                setBandaCursosIds(bandaCursosIds.filter((id) => id !== c.id));
-                              }
-                            }}
-                            className="w-4 h-4 text-indigo-600 rounded"
-                          />
-                          <span>{c.nombre}</span>
+                        <label
+                          key={c.id}
+                          className="flex items-center justify-between gap-2 text-xs font-medium text-slate-800 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  // Mantener coherencia de jornada: no mezclar Media diurna con EPJA vespertina en la misma banda
+                                  const compatibles = bandaCursosIds.filter((id) => {
+                                    const cur = cursos.find((x) => x.id === id);
+                                    return cur ? (cur.nivel === 'EPJA') === esEpja : false;
+                                  });
+                                  setBandaCursosIds([...compatibles, c.id]);
+                                  if (esEpja && !editandoBandaId && bandaBloques === 6) {
+                                    setBandaBloques(2);
+                                    setBandaBloquesPorDia(2);
+                                  }
+                                } else {
+                                  setBandaCursosIds(bandaCursosIds.filter((id) => id !== c.id));
+                                }
+                              }}
+                              className="w-4 h-4 text-indigo-600 rounded"
+                            />
+                            <span>{c.nombre}</span>
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                              esEpja
+                                ? 'bg-violet-100 text-violet-800'
+                                : 'bg-indigo-50 text-indigo-700'
+                            }`}
+                          >
+                            {esEpja ? 'EPJA 90 min' : 'Media'}
+                          </span>
                         </label>
                       );
                     })}
                 </div>
+                {bandaCursosIds.some((id) => cursos.find((x) => x.id === id)?.nivel === 'EPJA') && (
+                  <p className="mt-1.5 text-[11px] font-semibold text-violet-900 bg-violet-50 border border-violet-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                    🌙 <strong>Electivo EPJA Vespertino:</strong> {bandaBloques} hora(s) pedagógica(s) (45 min) ={' '}
+                    <strong>{Math.max(1, Math.ceil(bandaBloques / 2))} bloque(s) EPJA de 90 min</strong> por semana
+                    (17:00–21:50) en simultáneo para los niveles seleccionados.
+                  </p>
+                )}
               </div>
 
               {/* Items de Electivo (Asignaturas en paralelo) */}

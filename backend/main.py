@@ -1563,7 +1563,11 @@ def obtener_horario_actual(db: Session = Depends(get_db)):
 
         if bnd:
             curso_nombre = " y ".join([c.nombre for c in bnd.cursos])
-            curso_nivel = "Media"
+            es_bnd_epja = bool(bnd.cursos) and all(
+                (getattr(c, "nivel", "") == "EPJA" or getattr(c, "jornada", "") == "VESPERTINA")
+                for c in bnd.cursos
+            )
+            curso_nivel = "EPJA" if es_bnd_epja else "Media"
             cursos_ids = [c.id for c in bnd.cursos]
 
         if grp:

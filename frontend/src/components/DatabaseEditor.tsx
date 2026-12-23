@@ -876,11 +876,22 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                         }}
                         className="border border-slate-200 rounded-lg px-2 py-1 bg-white w-52 text-slate-800"
                       >
-                        {profesoresRegulares.map((pr) => (
-                          <option key={pr.id} value={pr.id}>
-                            {pr.nombre}
-                          </option>
-                        ))}
+                        <optgroup label="Docentes Regulares">
+                          {profesoresRegulares.map((pr) => (
+                            <option key={pr.id} value={pr.id}>
+                              {pr.nombre}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {profesoresPie.length > 0 && (
+                          <optgroup label="Docentes PIE (Jefatura / Titular)">
+                            {profesoresPie.map((pp) => (
+                              <option key={pp.id} value={pp.id}>
+                                {pp.nombre} [PIE]
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     </td>
                     <td className="p-2">
@@ -1210,11 +1221,22 @@ export const DatabaseEditor: React.FC<DatabaseEditorProps> = ({
                           }}
                           className="border border-slate-200 rounded-lg px-2 py-1 w-full bg-white text-slate-700 text-[11px]"
                         >
-                          {profesoresRegulares.map((pr) => (
-                            <option key={pr.id} value={pr.id}>
-                              {pr.nombre}
-                            </option>
-                          ))}
+                          <optgroup label="Docentes Regulares">
+                            {profesoresRegulares.map((pr) => (
+                              <option key={pr.id} value={pr.id}>
+                                {pr.nombre}
+                              </option>
+                            ))}
+                          </optgroup>
+                          {profesoresPie.length > 0 && (
+                            <optgroup label="Docentes PIE">
+                              {profesoresPie.map((pp) => (
+                                <option key={pp.id} value={pp.id}>
+                                  {pp.nombre} [PIE]
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
                         </select>
                       </div>
                     ))}
